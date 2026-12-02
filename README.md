@@ -14,17 +14,22 @@ Back-end switch families you can choose between:
 
 The tool rejects lane-rate mismatches. For example, ConnectX-8 (8 x 100G) on either TH6 box (SSE-T8264S or SSE-T8264C) fails validation.
 
-It covers four networks:
+It covers five networks:
 
 | Network | What it sizes |
 |---|---|
-| Back-end (scale-out) | Rail-optimized leaf/spine per plane; 1-, 2- or 3-tier; multi-plane; breakout-aware radix |
-| Front-end | Dual-homed leaf pairs, spines and border leaves; storage can be converged onto it |
+| Back-end (scale-out) | Rail-optimized leaf/spine per plane; 1-, 2- or 3-tier; multiplane; breakout-aware radix; shuffle cassettes or shuffler trunk cables |
+| Front-end | Dual-homed leaf pairs (cluster-wide or per back-end SU), spines, border leaves, optional dedicated storage / control leaf pairs and edge-router links; storage can be converged onto it |
 | Storage | Optional dedicated leaf/spine fabric |
-| OOB | 1G management leaves, aggregation pair, console servers |
+| OOB | **flat**: 1G leaves in compute racks + one aggregation pair; **tiered**: rack-integrated access per compute rack, one access switch per network rack, aggregation pairs and an OOB core pair; console servers |
+| In-band management | Per-node 1/10G ports -> access switches packed across racks -> aggregation pairs -> core pair |
 
 Every link turns into transceivers (with OSFP flat-top or finned-top heatsink per end), fibers and spares.
-Optics are checked for lane-rate compatibility, e.g. a 200G-lane ConnectX-8 against a 100G-lane TH5 port.
+Optics are checked for lane-rate compatibility, e.g. a 200G-lane ConnectX-9 against a 100G-lane TH5 port.
+
+Each platform can carry its own **reference defaults** (`config_defaults` in `platforms.yaml`). They are applied
+before your input, so any of them can still be overridden, and the web UI fills them in when you pick the platform.
+AMD Helios uses this for the Supermicro 140-rack reference architecture (see [AMD Helios](#amd-helios-reference-architecture)).
 
 ## Quick start
 
@@ -33,15 +38,37 @@ pip install -r requirements.txt          # PyYAML, openpyxl (Python 3.8+)
 python3 -m aifabric examples/h100-1k.yaml -o out/h100-1k
 python3 -m aifabric catalog              # list platforms and switches
 python3 -m aifabric serve                # web UI on http://127.0.0.1:8080
+python3 -m aifabric serve --host 0.0.0.0 # web UI reachable from other machines (no login — trusted networks only)
 python3 -m unittest discover -s tests    # tests
 ```
 
 Each design run writes:
 
-- `*-bom.xlsx`: Summary, BOM (with price formulas), BOM by network, per-network sheets, Cabling, Validation
+- `*-bom.xlsx`: Summary, BOM (with price formulas), SU / core / phase BOMs, port maps (SU 1), layout, cable
+  lengths, BOM by network, per-network sheets (front-end, OOB, in-band), Cabling, Validation
 - `*-design.md`: the design document
 - `*-bom.csv` and `*-design.json`
-- `*-topology-<network>.svg`: tiered diagrams; back-end leaves are coloured by rail
+- `*-portmap-nic-leaf.csv` and `*-portmap-fabric.csv`: the full back-end cabling plan with lengths
+- `*-topology-<network>.svg`: the back-end diagram (below), tiered diagrams for front-end, OOB and in-band,
+  and the hall floor plan
+
+### Back-end topology diagram
+
+One picture shows planes, scalable units and rails together:
+
+- **Plane bands** (top): one coloured band per plane with its spines (and super-spines / pods at 3 tiers), and
+  the leaf uplink pattern, e.g. "64 x 800G per leaf, 1 link to every spine of its plane".
+- **SU blocks** (middle): the first SUs, "… N more" and the last SU (so a partial last SU shows its real size).
+  Each block has one row of leaves per plane, one leaf per rail outlined in the rail colour, the shuffle layer,
+  and the SU's racks with each NIC cage port striped in its rail colour. Curves in the plane colour run from
+  each SU's leaves to its own plane's spines.
+- **One node / compute tray** (bottom left): GPU -> NIC -> OSFP cage -> legs -> planes, so you can see which
+  plane every NIC port reaches.
+- **How to read it** (bottom right): colour key, SU size, leaves and spines per plane and in total, leaf port
+  use, shuffle count.
+
+Rack-scale platforms (GB200/GB300 NVL72, Vera Rubin NVL144, Helios) call a node a **compute tray**
+(`node_term` in `platforms.yaml`) in diagrams and port maps.
 
 ## Input file
 
@@ -61,6 +88,32 @@ storage:  {mode: converged, nodes: 16, ports_per_node: 2, speed: 400}   # or mod
 oob:      {leaf: SSE-G3748, agg: SSE-F3648}
 spares:   {optics_pct: 5, cables_pct: 2, switch_per: 20}
 ```
+
+More options (all optional):
+
+```yaml
+backend:
+  uplink_speed: 800               # auto | native | match | a speed, e.g. 800 = 1.6T ports as 2 x 800G
+  shuffle_form: trunk             # cassette (patch panels + jumpers) | trunk (shuffler trunk cables, no patch racks)
+frontend:
+  leaf_scope: su                  # cluster (fewest leaves) | su (leaves per back-end SU, racked with the SU)
+  service_leaves: dedicated       # shared | dedicated (storage and control nodes on their own leaf pairs)
+  edge_routers: 2                 # border leaf -> edge router links (edge_links_per_border, edge_speed)
+oob:
+  scheme: tiered                  # flat | tiered
+  compute_access: "Rack-integrated OOB switch (supplied with the compute rack)"   # or a catalog switch
+  compute_agg: SSE-F3648
+  network_access: SSE-G3850       # one per network rack (network_access_per_rack)
+  network_agg: SSE-C4632SB
+  core: SSE-C4632SB
+inband: {enabled: true, access: SSE-F3648, agg: SSE-C4632SB, core: SSE-C4632SB, uplinks_per_access: 2}
+network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}   # per-rack switch limits
+layout: {usable_ru: 48}
+```
+
+With `oob.scheme: tiered`, the network-rack access switch count follows the real number of network racks from
+the hall layout. A `compute_access` that is not a catalog switch is listed as an "Infrastructure" BOM line
+(supplied with the rack) so its uplink optics are still counted.
 
 ## Catalogs (edit these)
 
@@ -85,16 +138,19 @@ spares:   {optics_pct: 5, cables_pct: 2, switch_per: 20}
   |---|---|---|---|
   | HGX B300 / GB300 NVL72 | 2 x 400G (ConnectX-8, one 800G OSFP cage) | 2, 4 | 1 / 2 planes (400G / 200G) |
   | Vera Rubin NVL144 / HGX Rubin | 2 x 800G (ConnectX-9, one 1.6T OSFP cage) | 2, 4, 8 | 1 / 2 / 4 planes (800G / 400G / 200G) |
-  | Helios | 2 x Vulcano 800G (one 1.6T OSFP cage, like ConnectX-9) | 2, 4, 8 | 1 / 2 / 4 planes (800G / 400G / 200G) |
+  | Helios | 2 x Vulcano 800G (2 NICs per 1.6T OSFP cage; a GPU's 2 NICs in 2 different cages) | 2, 4, 8 | 1 / 2 / 4 planes (800G / 400G / 200G) |
 
   Every multiplane platform has 2 port groups per GPU. Planes = 2 x legs per port, and a NIC port fans out
   to at most 4 planes (4 planes -> 2 leaves per port, 8 planes -> 4 leaves per port). When two ports share
-  a cage, the transceiver is counted once per cage (e.g. one OSFP 1.6T 8xDR1 carries both ConnectX-9 ports' legs).
+  a cage, the transceiver is counted once per cage (e.g. one OSFP 1.6T 2xDR4 carries both ports' legs).
 
   Any other plane count is rejected. A split is also rejected when the per-plane speed falls below one SerDes lane.
 
 - **hybrid**: NIC groups x port split. For example, Helios with 2 Vulcano per GPU: 2 NIC groups x 4 x 200G = 8 planes.
   Every GPU still has a leg in every plane.
+- **nic**: the node's NICs are distributed across planes, e.g. Helios with 2-3 NICs per GPU.
+  In auto mode this is only used when every GPU still gets a NIC in every plane.
+  Explicit rail-only splits are allowed but come with a warning.
 
 ### Scalable units (SU)
 
@@ -107,11 +163,11 @@ With `su.align: rack` (the default), the SU rounds down to whole racks. You can 
 | GB300 NVL72, SSE-T8164 | 2 x 400G / 4 x 200G | 3 / 7 racks | 84% / 98% | 6,912 / 32,256 |
 | Vera Rubin NVL144, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
 | Helios, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
-- **nic**: the node's NICs are distributed across planes, e.g. Helios with 2-3 NICs per GPU.
-  In auto mode this is only used when every GPU still gets a NIC in every plane.
-  Explicit rail-only splits are allowed but come with a warning.
 
-`backend.uplink_speed`: `native`, `match` (break uplinks out to the endpoint speed for a larger spine radix), or `auto`.
+`backend.uplink_speed`: `native`, `match` (break uplinks out to the endpoint speed), a speed such as `800`, or
+`auto`, which tries native, every breakout speed in between and the endpoint speed. Among options with the same
+tiers, switches and optics, the one with fewer fibers and harnesses wins: 1.6T uplinks as 2 x 800G (one link to
+each of 64 spines) beat 4 x 400G (two links each).
 
 Every run lists the **plane options** it considered: tiers, switches, optics, max GPUs at 2 tiers, and lane compatibility.
 It also prints a **switch comparison** of the best design on SSE-T8164 vs SSE-T8264S vs SSE-T8264C.
@@ -164,8 +220,11 @@ Every design gets a full back-end port map:
 - The UI's Port map tab shows SU 1 and has buttons to download both full CSVs.
 
 Conventions: on every switch, downlinks come first and uplinks follow. Leaves are named `P<plane>-SU<su>-L<rail>`,
-spines `P<plane>-S<nn>`, nodes `R<rack>-N<slot>`. NIC i belongs to plane group i % G and rail i // G.
-Leg l of a group-g NIC goes to plane g*S + l (G = NIC groups, S = port split).
+spines `P<plane>-S<nn>`, nodes `R<rack>-N<slot>` (compute trays `R<rack>-T<slot>`). By default NIC port i belongs
+to plane group i % G and rail i // G. Leg l of a group-g port goes to plane g*S + l (G = NIC groups, S = port split).
+Platforms can change this with `backend_nic.cage_map` (see `nic_slot()` in `aifabric/portmap.py`); Helios uses
+`paired`, below. For Helios the `nic` column is the NIC number in GPU order and `nic_port` its cage and port
+(e.g. `NIC3`, `OSFP1/2`).
 The design run self-checks the map: every NIC leg is mapped once, no switch port is used twice, and every port is within radix.
 
 ## Multiplane cabling: fiber shuffle cassettes
@@ -184,13 +243,20 @@ One cassette serves k consecutive nodes on one rail and one port group, where k 
 The port map gives every leg its shuffle ID, input, output and leaf connector. The self-check confirms each
 cassette input takes one NIC port and each output lands on one leaf connector.
 
+`backend.shuffle_form: trunk` builds the same shuffle into a pre-terminated **shuffler trunk cable** that runs
+from the NIC cages straight to the leaves: no patch racks and no jumpers. The BOM lists the trunks by standard
+length (e.g. `Shuffler trunk cable 2x2 (...), 10 m`); Helios needs 4 per compute tray at 4 planes.
+
 ## Hall layout and cable lengths
 
 Each design models a data hall to turn the port map into orderable cable lengths:
 
 - **Rows:** one SU per row, split into rows of up to `max_racks_per_row`. Each SU has a network group at the row
-  end or middle: shuffle/patch racks (4 cassettes per RU), then back-end leaf racks.
-- **Core rows:** back-end spines and super-spines, front-end, storage and OOB aggregation switches.
+  end or middle: shuffle/patch racks (4 cassettes per RU; none with trunk cables), then SU leaf racks holding the
+  SU's back-end leaves and, with `frontend.leaf_scope: su`, its front-end leaves, spread evenly
+  (`network_racks.leaf_rack_switches` per rack).
+- **Core rows:** back-end spines and super-spines, front-end spines and service leaves, storage, in-band and OOB
+  aggregation / core switches (`network_racks.core_rack_switches` per rack, `layout.usable_ru` per rack).
 - **Cable length:** overhead-tray route (|dx| + |dy|) plus rise/drop plus slack, rounded up to a standard length
   (1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40, 50 ... m).
 
@@ -206,7 +272,36 @@ Outputs:
 - Excel sheets Layout, Rack elevations and Cable lengths.
 - A floor-plan SVG, and a Layout tab in the UI.
 
-Front-end, storage and OOB cables still say "length per floor plan".
+Front-end, storage, OOB and in-band cables still say "length per floor plan".
+
+## AMD Helios reference architecture
+
+Picking `mi450-helios` applies the Supermicro Helios reference design (140 racks, 4 planes, SSE-T8264S).
+`examples/helios-140rack-4plane.yaml` spells it out; the platform defaults alone give the same result.
+
+**Compute tray** (18 per rack, 4 x MI455X): each GPU owns the 2 adjacent Vulcano 800G NICs, and each NIC goes to
+the adjacent 1.6T OSFP cage, so a GPU's 2 NICs sit in 2 different cages (fault tolerance). Each cage serves one
+plane pair; each 800G port splits 2 x 400G, one leg per plane:
+
+| Cage | Port 1 | Port 2 | Planes |
+|---|---|---|---|
+| OSFP1 | GPU1 NIC1 (rail 1) | GPU2 NIC3 (rail 2) | 1, 2 |
+| OSFP2 | GPU1 NIC2 (rail 1) | GPU2 NIC4 (rail 2) | 3, 4 |
+| OSFP3 | GPU3 NIC5 (rail 3) | GPU4 NIC7 (rail 4) | 1, 2 |
+| OSFP4 | GPU3 NIC6 (rail 3) | GPU4 NIC8 (rail 4) | 3, 4 |
+
+At 8 planes, OSFP1/3 feed planes 1-4 and OSFP2/4 feed planes 5-8.
+
+| Network | Design |
+|---|---|
+| Back-end | SU (rail pod) = 7 racks; 4 leaves per plane per SU, 20 SUs -> 320 leaves + 256 spines (SSE-T8264S). Leaf: 32 x 1.6T down as 4 x 400G (126 used), 32 x 1.6T up as 2 x 800G -> 1 x 800G to each of 64 spines per plane. 2x2 shuffler trunk cables, 4 per tray (10,080) |
+| Front-end | Salina DPU 2 x 400G per tray (storage + management). 4 SSE-T8164 leaves per SU (63 x 400G down, 64 x 400G up), 64 SSE-T8164 spines, border / storage / control leaf pairs, 2 edge routers |
+| OOB (tiered) | Rack-integrated access per Helios rack -> 6 SSE-F3648; one SSE-G3850 per network rack -> 6 SSE-C4632SB; 2 SSE-C4632SB core |
+| In-band | 10G per tray -> 53 SSE-F3648 -> 4 SSE-C4632SB aggregation -> 2 SSE-C4632SB core |
+| Racks | 2 network racks per SU (16 back-end + 4 front-end leaves), 16 back-end spines per core rack (48 usable RU) |
+
+Open items: the reference deck shows 90 SSE-G3850 OOB access switches, while the tool places one per network rack;
+SSE-T8264S is catalogued as 3 RU, so 16 spines per rack needs 48 usable RU.
 
 ## How the back-end is sized
 
@@ -225,13 +320,18 @@ Front-end, storage and OOB cables still say "length per floor plan".
 aifabric/
   catalog.py     catalog loading, port groups, breakout rules
   clos.py        leaf/spine/super-spine sizing (pure arithmetic)
-  optics.py      link group -> transceivers, fibers, AOC/DAC
-  design.py      orchestration, BOM consolidation, spares, validation
+  optics.py      link group -> transceivers, fibers, shuffles / trunks, AOC/DAC
+  design.py      orchestration (all five networks), BOM consolidation, spares, validation
+  growth.py      SU geometry, phases, SU / core / phase BOMs
+  portmap.py     back-end port maps, NIC slot mapping, self-check
+  layout.py      hall layout, rack elevations, cable lengths
   export/        xlsx, markdown/csv/json, svg
   server.py      stdlib HTTP server + JSON API for the web UI
   cli.py
+  data/          switches.yaml, platforms.yaml (incl. config_defaults), prices.yaml
 web/             single-page UI (index.html, app.js, style.css)
-examples/        Vera Rubin 56-rack phased (growth), H100 1K, B300 8K 4-plane, GB300 16-rack (TH5), Vera Rubin 64-rack on
-                 TH6-S (MPO-12) and TH6-C (MMC-16), MI355X 2K, Helios 8-rack 2-plane
+examples/        Helios 140-rack 4-plane (Supermicro reference), Helios 8-rack 2-plane, Vera Rubin 56-rack phased (growth),
+                 Vera Rubin 64-rack on TH6-S (MPO-12) and TH6-C (MMC-16), H100 1K, B300 8K 4-plane, GB300 16-rack (TH5),
+                 MI355X 2K
 tests/
 ```
