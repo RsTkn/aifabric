@@ -1,0 +1,13 @@
+# generated designs (re-create with: python3 -m aifabric examples/<file>.yaml -o out/<name>)
+out/
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+# local price lists may hold confidential quotes
+prices.local.yaml

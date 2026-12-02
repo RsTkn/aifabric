@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Fabric Designer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>AI Fabric Designer</h1>
+  <span class="sub">Network design &amp; BOM for GPU clusters on Supermicro TH5 / TH6</span>
+</header>
+<main>
+  <form id="cfg" autocomplete="off">
+    <fieldset>
+      <legend>Project</legend>
+      <label>Name <input name="project.name" value="AI Fabric"></label>
+      <label>Customer <input name="project.customer"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Cluster</legend>
+      <label>GPU platform <select name="cluster.platform" id="platform"></select></label>
+      <div class="row">
+        <label>Size by
+          <select name="_sizeby">
+            <option value="gpus">GPUs</option><option value="nodes">Nodes / trays</option><option value="racks">Racks</option>
+          </select></label>
+        <label>Quantity <input name="_size" type="number" min="1" value="1024"></label>
+      </div>
+      <div class="row">
+        <label>Back-end NICs / node <input name="_be_nics" type="number" min="1" placeholder="platform"></label>
+        <label>Back-end speed (G) <input name="backend.speed" type="number" placeholder="platform"></label>
+      </div>
+      <p class="hint" id="platinfo"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend><label class="tog"><input type="checkbox" name="backend.enabled" checked> Back-end (scale-out)</label></legend>
+      <label>Leaf switch <select name="backend.leaf" data-role="leaf" data-blank="platform default"></select></label>
+      <label>Spine switch <select name="backend.spine" data-role="spine" data-blank="same as leaf / platform default"></select></label>
+      <label>Super-spine <select name="backend.superspine" data-role="superspine" data-blank="same as spine"></select></label>
+      <p class="hint" id="swinfo"></p>
+      <div class="row">
+        <label>Planes
+          <select name="backend.planes">
+            <option value="auto">auto (best)</option><option>1</option><option>2</option><option>3</option><option>4</option><option>8</option>
+          </select></label>
+        <label>Plane mode
+          <select name="backend.plane_mode">
+            <option value="auto">auto</option>
+            <option value="port">split NIC port (multiplane)</option>
+            <option value="nic">split NICs across planes</option>
+            <option value="hybrid">NIC groups x port split</option>
+          </select></label>
+      </div>
+      <div class="row">
+        <label>Uplink speed
+          <select name="backend.uplink_speed">
+            <option value="auto">auto</option><option value="native">native port speed</option>
+            <option value="800">break out to 800G</option><option value="400">break out to 400G</option>
+            <option value="match">break out to endpoint speed</option>
+          </select></label>
+        <label>Oversubscription <input name="backend.oversubscription" type="number" step="0.5" min="1" value="1"></label>
+      </div>
+      <div class="row">
+        <label>NIC media <select name="backend.nic_media"><option>dr</option><option>sr</option><option>aoc</option><option>dac</option></select></label>
+        <label>800G/1.6T optics
+          <select name="backend.optics_style"><option value="2xdr4">2xDR4 (twin MPO-12)</option><option value="dr8">DR8 (MPO-16)</option></select></label>
+      </div>
+      <label>Multiplane cabling
+        <select name="backend.cabling"><option value="auto">shuffle (auto)</option><option value="harness">breakout harness per port</option></select></label>
+      <label>Shuffle form
+        <select name="backend.shuffle_form"><option value="cassette">cassettes in patch racks + jumpers</option><option value="trunk">shuffler trunk cables (no patch racks)</option></select></label>
+      <label class="tog"><input type="checkbox" name="backend.rail_optimized" checked> Rail-optimized</label>
+      <div class="row">
+        <label>SU alignment
+          <select name="su.align"><option value="rack">whole racks</option><option value="node">max leaf ports</option></select></label>
+        <label>Racks per SU <input name="su.racks_per_su" type="number" min="1" placeholder="auto"></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><label class="tog"><input type="checkbox" name="frontend.enabled" checked> Front-end</label></legend>
+      <div class="row">
+        <label>Leaf <select name="frontend.leaf" data-role="fe-leaf"></select></label>
+        <label>Spine <select name="frontend.spine" data-role="fe-spine"></select></label>
+      </div>
+      <div class="row">
+        <label>Border leaves <input name="frontend.border_leaves" type="number" min="0" step="2" value="2"></label>
+        <label>Oversubscription <input name="frontend.oversubscription" type="number" step="0.5" min="1" value="1"></label>
+      </div>
+      <div class="row">
+        <label>Service nodes <input name="_svc_count" type="number" min="0" value="4"></label>
+        <label>Service node ports x G <input name="_svc_speed" type="number" value="200"></label>
+      </div>
+      <div class="row">
+        <label>Leaf placement
+          <select name="frontend.leaf_scope"><option value="cluster">fewest leaves (cluster-wide)</option><option value="su">per back-end SU (in SU racks)</option></select></label>
+        <label>Storage / control nodes
+          <select name="frontend.service_leaves"><option value="shared">on compute leaves</option><option value="dedicated">dedicated leaf pairs</option></select></label>
+      </div>
+      <div class="row">
+        <label>Edge routers <input name="frontend.edge_routers" type="number" min="0" value="0"></label>
+        <label>Links per border x router <input name="frontend.edge_links_per_border" type="number" min="1" value="1"></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><label class="tog"><input type="checkbox" name="storage.enabled" checked> Storage</label></legend>
+      <div class="row">
+        <label>Mode <select name="storage.mode"><option value="converged">converged (on front-end)</option><option value="dedicated">dedicated fabric</option></select></label>
+        <label>Storage nodes <input name="storage.nodes" type="number" min="0" value="8"></label>
+      </div>
+      <div class="row">
+        <label>Ports / node <input name="storage.ports_per_node" type="number" min="1" value="2"></label>
+        <label>Speed (G) <input name="storage.speed" type="number" value="400"></label>
+      </div>
+      <div class="row">
+        <label>Leaf <select name="storage.leaf" data-role="storage-leaf"></select></label>
+        <label>Spine <select name="storage.spine" data-role="storage-spine"></select></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><label class="tog"><input type="checkbox" name="oob.enabled" checked> OOB management</label></legend>
+      <label>Scheme
+        <select name="oob.scheme"><option value="flat">flat: OOB leaves in compute racks + 1 agg pair</option><option value="tiered">tiered: rack access + agg pairs + core</option></select></label>
+      <div class="row">
+        <label>OOB leaf (flat) <select name="oob.leaf" data-role="oob-leaf"></select></label>
+        <label>OOB agg (flat) <select name="oob.agg" data-role="oob-agg"></select></label>
+      </div>
+      <div class="row">
+        <label>Compute-rack agg (tiered) <select name="oob.compute_agg" data-role="oob-agg" data-default="SSE-F3648"></select></label>
+        <label>Network-rack access (tiered) <select name="oob.network_access" data-role="oob-leaf" data-default="SSE-G3850"></select></label>
+      </div>
+      <div class="row">
+        <label>Network-rack agg (tiered) <select name="oob.network_agg" data-role="oob-core" data-default="SSE-C4632SB"></select></label>
+        <label>OOB core (tiered) <select name="oob.core" data-role="oob-core" data-default="SSE-C4632SB"></select></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend><label class="tog"><input type="checkbox" name="inband.enabled"> In-band management</label></legend>
+      <div class="row">
+        <label>Access <select name="inband.access" data-role="inband-access" data-default="SSE-F3648"></select></label>
+        <label>Aggregation <select name="inband.agg" data-role="inband-agg" data-default="SSE-C4632SB"></select></label>
+      </div>
+      <div class="row">
+        <label>Core <select name="inband.core" data-role="inband-core" data-default="SSE-C4632SB"></select></label>
+        <label>Uplinks per access <input name="inband.uplinks_per_access" type="number" min="1" value="2"></label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Growth</legend>
+      <div class="row">
+        <label>Day-1 SUs <input name="growth.initial_sus" type="number" min="1" placeholder="all"></label>
+        <label>SUs per expansion <input name="growth.step_sus" type="number" min="1" placeholder="rest"></label>
+      </div>
+      <p class="hint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Hall layout (cable lengths)</legend>
+      <div class="row">
+        <label>Rack width (m) <input name="layout.rack_width_m" type="number" step="0.1" value="0.6"></label>
+        <label>Aisle (m) <input name="layout.aisle_m" type="number" step="0.1" value="1.2"></label>
+      </div>
+      <div class="row">
+        <label>Max racks per row <input name="layout.max_racks_per_row" type="number" min="4" value="24"></label>
+        <label>Network racks <select name="layout.network_position"><option value="end">row end</option><option value="middle">row middle</option></select></label>
+      </div>
+      <div class="row">
+        <label>Rise + drop (m) <input name="layout.vertical_m" type="number" step="0.5" value="3"></label>
+        <label>Slack (m) <input name="layout.slack_m" type="number" step="0.5" value="2"></label>
+      </div>
+      <div class="row">
+        <label>Switches per SU leaf rack <input name="network_racks.leaf_rack_switches" type="number" min="1" placeholder="8"></label>
+        <label>Switches per core rack <input name="network_racks.core_rack_switches" type="number" min="1" placeholder="8"></label>
+      </div>
+      <label>Usable RU per rack <input name="layout.usable_ru" type="number" min="10" value="40"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Spares &amp; options</legend>
+      <div class="row">
+        <label>Optics spares % <input name="spares.optics_pct" type="number" min="0" value="5"></label>
+        <label>Cable spares % <input name="spares.cables_pct" type="number" min="0" value="2"></label>
+      </div>
+      <div class="row">
+        <label>1 spare switch per <input name="spares.switch_per" type="number" min="0" value="20"></label>
+        <label class="tog"><input type="checkbox" name="include_nics"> Include NICs in BOM</label>
+      </div>
+    </fieldset>
+  </form>
+
+  <section id="out">
+    <div id="err" class="err" hidden></div>
+    <div id="cards" class="cards"></div>
+    <div class="dl" id="dl" hidden>
+      Download:
+      <button data-fmt="xlsx">Excel BOM</button>
+      <button data-fmt="csv">CSV</button>
+      <button data-fmt="md">Design doc (.md)</button>
+      <button data-fmt="json">JSON</button>
+    </div>
+    <nav class="tabs" id="tabs"></nav>
+    <div id="panes"></div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

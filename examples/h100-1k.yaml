@@ -1,0 +1,24 @@
+# 1,024 x H100 (128 HGX nodes) on Supermicro TH5, converged front-end/storage
+project: {name: "H100 1K cluster", customer: ""}
+cluster:
+  platform: hgx-h100
+  gpus: 1024
+backend:
+  leaf: SSE-T8164        # TH5 64x800G (2x400G breakout to CX-7)
+  spine: SSE-T8164
+  planes: 1
+  oversubscription: 1.0
+  rail_optimized: true
+  nic_media: dr          # dr (SMF) | sr (MMF) | aoc | dac
+frontend:
+  leaf: SSE-T8196
+  spine: SSE-T8164
+  border_leaves: 2
+storage:
+  enabled: true
+  mode: converged        # converged | dedicated
+  nodes: 16
+  ports_per_node: 2
+  speed: 400
+oob:
+  enabled: true

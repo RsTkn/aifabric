@@ -1,0 +1,8 @@
+# 2,048 x MI355X (256 nodes) with Pollara 400 on Supermicro TH5
+project: {name: "MI355X 2K cluster"}
+cluster:
+  platform: mi355x
+  gpus: 2048
+backend:
+  leaf: SSE-T8164
+  spine: SSE-T8164

@@ -1,0 +1,559 @@
+import glob
+import os
+import sys
+import unittest
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from aifabric import run_design  # noqa: E402
+from aifabric.export.report import bom_csv, to_markdown  # noqa: E402
+from aifabric.export.svg import all_svgs  # noqa: E402
+from aifabric.export.xlsx import to_xlsx  # noqa: E402
+
+
+def design(**kw):
+    d = run_design(kw)
+    assert d["ok"], d.get("error")
+    return d
+
+
+def bom_qty(d, part):
+    return sum(c["qty"] for c in d["bom"]["consolidated"] if c["part"] == part)
+
+
+class BackendSizing(unittest.TestCase):
+    def test_h100_1k_two_tier_rail_optimized(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024})
+        pl = d["networks"]["backend"]["plane"]
+        # TH5 64x800G as 2x400G: 32 down ports -> 64 nodes per SU, 8 rails
+        self.assertEqual((pl["tiers"], pl["leaves"], pl["spines"]), (2, 16, 8))
+        self.assertEqual(pl["su_nodes"], 64)
+        self.assertEqual(pl["achieved_oversub"], 1.0)
+        # one 400G optic per NIC, leaf side twin-port 800G optics
+        self.assertEqual(bom_qty(d, "OSFP 400G DR4 SMF (flat-top)"), 1024)
+        self.assertTrue(all(c["ok"] for c in d["checks"]), d["checks"])
+
+    def test_helios_vulcano_needs_th6(self):
+        # Vulcano 800G = 4 x 200G lanes: default is TH6 SSE-T8264S; SSE-T8264C also fits; TH5 is flagged
+        d = design(cluster={"platform": "mi450-helios", "racks": 8}, backend={"planes": 2})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual(pl["leaf_model"], "SSE-T8264S")
+        self.assertEqual(pl["endpoints"], 576)          # 2 x 400G multiplane: every NIC in every plane
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+        cpo = design(cluster={"platform": "mi450-helios", "racks": 8},
+                     backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        self.assertTrue(cpo["summary"]["checks_passed"], cpo["checks"])
+        th5 = design(cluster={"platform": "mi450-helios", "racks": 8},
+                     backend={"leaf": "SSE-T8164", "spine": "SSE-T8164"})
+        self.assertFalse(th5["summary"]["checks_passed"])
+
+    def test_clos_math_non_rail(self):
+        # 72 B300 nodes x 8 NICs, 2 x 400G planes on TH5: 576 x 400G per plane, 64 downlinks per leaf
+        # -> 9 leaves per plane, spine count divides the 32 x 800G uplinks evenly
+        d = design(cluster={"platform": "hgx-b300", "gpus": 576},
+                   backend={"planes": 2, "rail_optimized": False, "uplink_speed": "native"})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual((pl["endpoints"], pl["leaves"]), (576, 9))
+        self.assertEqual(32 % pl["spines"], 0)
+
+    def test_single_switch_plane(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 128})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual((pl["tiers"], pl["leaves"], pl["spines"]), (1, 1, 0))
+
+    def test_three_tier(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 16384})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual(pl["tiers"], 3)
+        self.assertTrue(all(c["ok"] for c in d["checks"]))
+
+    def test_th6_halves_leaf_count(self):
+        th5 = design(cluster={"platform": "gb300-nvl72", "racks": 16},
+                     backend={"leaf": "SSE-T8164", "spine": "SSE-T8164"})
+        th6 = design(cluster={"platform": "gb300-nvl72", "racks": 16},
+                     backend={"leaf": "SSE-T8264", "spine": "SSE-T8264"})
+        self.assertLess(th6["networks"]["backend"]["plane"]["leaves"],
+                        th5["networks"]["backend"]["plane"]["leaves"])
+
+    def test_cx8_is_100g_lanes_th5_ok_th6s_flagged(self):
+        # ConnectX-8 800G = 8 x 100G lanes: fine on TH5 (SSE-T8164); both TH6 boxes run 200G lanes
+        # (SSE-T8264S pluggable, SSE-T8264C CPO), so both are flagged
+        th5 = design(cluster={"platform": "hgx-b300", "gpus": 1024})
+        self.assertTrue(th5["summary"]["checks_passed"], th5["checks"])
+        self.assertEqual(th5["networks"]["backend"]["plane"]["leaf_model"], "SSE-T8164")
+        th6s = design(cluster={"platform": "hgx-b300", "gpus": 1024},
+                      backend={"leaf": "SSE-T8264S", "spine": "SSE-T8264S"})
+        self.assertFalse(th6s["summary"]["checks_passed"])
+        cpo = design(cluster={"platform": "gb300-nvl72", "racks": 16},
+                     backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        self.assertFalse(cpo["summary"]["checks_passed"])
+
+    def test_old_t8264_name_is_alias(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 8}, backend={"leaf": "SSE-T8264", "spine": "SSE-T8264"})
+        self.assertEqual(d["networks"]["backend"]["plane"]["leaf_model"], "SSE-T8264S")
+
+    def test_uneven_planes_rejected(self):
+        d = run_design({"cluster": {"platform": "mi355x", "gpus": 1024}, "backend": {"planes": 3}})
+        self.assertFalse(d["ok"])
+        self.assertIn("planes", d["error"])
+
+    def test_multi_plane(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 8, "overrides": {"backend_nic": {"count": 8}}},
+                   backend={"planes": 2, "leaf": "SSE-T8264", "spine": "SSE-T8264"})
+        be = d["networks"]["backend"]
+        self.assertEqual(be["endpoints_per_plane"] * 2, be["endpoints_total"])
+
+
+class OtherNetworks(unittest.TestCase):
+    def test_frontend_dual_homed_even_leaves(self):
+        d = design(cluster={"platform": "mi355x", "gpus": 2048})
+        fe = d["networks"]["frontend"]
+        self.assertEqual(fe["leaves"] % 2, 0)
+        self.assertEqual(fe["up_per_leaf"] % max(fe["spines"], 1), 0)
+
+    def test_dedicated_storage(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024},
+                   storage={"mode": "dedicated", "nodes": 40})
+        st = d["networks"]["storage"]
+        self.assertEqual(st["mode"], "dedicated")
+        self.assertGreaterEqual(st["leaves"], 2)
+
+    def test_oob_covers_all_ports(self):
+        d = design(cluster={"platform": "gb200-nvl72", "racks": 4})
+        o = d["networks"]["oob"]
+        self.assertGreaterEqual(o["leaves"] * 44, o["ports"])
+        self.assertEqual(bom_qty(d, "Cat6A RJ45 patch cord"), o["ports"])
+
+
+class Exports(unittest.TestCase):
+    def test_examples_and_exports(self):
+        for f in glob.glob(os.path.join(ROOT, "examples", "*.yaml")):
+            with open(f) as fh:
+                d = run_design(yaml.safe_load(fh))
+            self.assertTrue(d["ok"], f)
+            self.assertTrue(to_xlsx(d)[:2] == b"PK")
+            self.assertIn("Bill of materials", to_markdown(d))
+            self.assertIn("Part", bom_csv(d))
+            self.assertIn("backend", all_svgs(d))
+
+    def test_no_invented_prices(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 256})
+        self.assertTrue(all(c["unit_price"] is None for c in d["bom"]["consolidated"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Multiplane(unittest.TestCase):
+    def test_b300_port_split_four_planes(self):
+        d = design(cluster={"platform": "hgx-b300", "gpus": 8192},
+                   backend={"planes": 4, "uplink_speed": "match"})
+        be = d["networks"]["backend"]
+        # ConnectX-8 = 2 x 400G ports per GPU: 2 port groups x each port to 2 planes at 200G
+        self.assertEqual((be["planes"], be["nic_groups"], be["port_split"], be["endpoint_speed"]), (4, 2, 2, 200))
+        self.assertEqual(be["endpoints_per_plane"], 1024 * 8)          # every GPU in every plane
+        self.assertEqual(be["plane"]["tiers"], 2)
+        self.assertEqual(bom_qty(d, "OSFP 800G 2xDR4 SMF (flat-top)"), 8192)   # one optic per 800G cage
+        self.assertEqual(bom_qty(d, "Fiber shuffle cassette 2x2 (2x MPO-12 NIC side to 2x MPO-12 leaf side, SMF)"),
+                         8192)                                              # 2x2 shuffles replace harnesses
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_auto_keeps_32k_b300_at_two_tiers(self):
+        d = design(cluster={"platform": "hgx-b300", "gpus": 32768})
+        be = d["networks"]["backend"]
+        self.assertEqual(be["plane"]["tiers"], 2)
+        self.assertGreater(be["planes"], 1)
+
+    def test_128k_b300_on_th5_goes_three_tier(self):
+        d = design(cluster={"platform": "hgx-b300", "gpus": 131072})
+        be = d["networks"]["backend"]
+        self.assertEqual(be["plane"]["leaf_model"], "SSE-T8164")
+        self.assertEqual(be["plane"]["tiers"], 3)
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+        self.assertEqual(d["networks"]["frontend"]["tiers"], 3)       # front-end grows to 3 tiers
+        th6 = {o["model"]: o for o in be["switch_options"]}
+        self.assertFalse(th6["SSE-T8264C"]["compatible"])              # CX-8 100G lanes vs CPO 200G lanes
+
+    def test_large_vera_rubin_two_tiers_on_cpo(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 512},
+                   backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        be = d["networks"]["backend"]
+        self.assertEqual(be["plane"]["tiers"], 2)
+        self.assertGreater(be["planes"], 1)
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_auto_never_picks_rail_only_planes(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024})
+        self.assertEqual(d["networks"]["backend"]["planes"], 1)
+
+    def test_vera_rubin_on_th6s(self):
+        ok = design(cluster={"platform": "vr-nvl144", "racks": 64})
+        self.assertEqual(ok["networks"]["backend"]["plane"]["leaf_model"], "SSE-T8264S")
+        self.assertTrue(ok["summary"]["checks_passed"], ok["checks"])
+        bad = design(cluster={"platform": "vr-nvl144", "racks": 64},
+                     backend={"leaf": "SSE-T8164", "spine": "SSE-T8164"})
+        self.assertFalse(bad["summary"]["checks_passed"])
+
+    def test_helios_planes_by_nic(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 32, "overrides": {"backend_nic": {"count": 8}}},
+                   backend={"planes": 2, "plane_mode": "nic"})
+        be = d["networks"]["backend"]
+        self.assertEqual(be["endpoints_per_plane"] * 2, be["endpoints_total"])
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_cpo_uses_mmc16_and_no_switch_module(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 16},
+                   backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C", "planes": 2})
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+        parts = [c["part"] for c in d["bom"]["consolidated"] if "backend" in c["networks"]]
+        self.assertTrue(any("MMC-16" in p for p in parts), parts)
+        self.assertFalse(any(p.startswith("CPO") for p in parts))
+        # 1.6T NIC split 2 x 800G: twin 2xDR4 optic (two MPO-12), one per ConnectX-9 port
+        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 16 * 18 * 4)
+
+    def test_switch_and_plane_comparisons(self):
+        d = design(cluster={"platform": "gb300-nvl72", "racks": 64})
+        be = d["networks"]["backend"]
+        self.assertEqual([o["model"] for o in be["switch_options"]], ["SSE-T8164", "SSE-T8264S", "SSE-T8264C"])
+        self.assertEqual(sum(1 for o in be["options"] if o.get("selected")), 1)
+
+
+class PlaneRules(unittest.TestCase):
+    def allowed(self, plat, size):
+        out = {}
+        for P in (1, 2, 4, 8):
+            d = run_design({"cluster": dict(platform=plat, **size), "backend": {"planes": P}})
+            out[P] = d["ok"]
+        return out
+
+    def test_b300_two_or_four_planes(self):
+        self.assertEqual(self.allowed("hgx-b300", {"gpus": 2048}), {1: False, 2: True, 4: True, 8: False})
+
+    def test_gb300_two_or_four_planes(self):
+        self.assertEqual(self.allowed("gb300-nvl72", {"racks": 16}), {1: False, 2: True, 4: True, 8: False})
+
+    def test_vera_rubin_two_four_eight(self):
+        self.assertEqual(self.allowed("vr-nvl144", {"racks": 16}), {1: False, 2: True, 4: True, 8: True})
+
+    def test_helios_two_four_eight(self):
+        self.assertEqual(self.allowed("mi450-helios", {"racks": 16}), {1: False, 2: True, 4: True, 8: True})
+
+    def test_helios_eight_planes_is_two_nic_groups_x_four(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 28}, backend={"planes": 8})
+        be = d["networks"]["backend"]
+        self.assertEqual((be["nic_groups"], be["port_split"], be["endpoint_speed"]), (2, 4, 200))
+        self.assertEqual(be["plane_mode"], "hybrid")
+        self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_one_vulcano_per_gpu_cannot_reach_eight_planes(self):
+        d = run_design({"cluster": {"platform": "mi450-helios", "racks": 16,
+                                    "overrides": {"backend_nic": {"count": 4}}}, "backend": {"planes": 8}})
+        self.assertFalse(d["ok"])                           # 1 port per GPU x max 4 legs per port < 8 planes
+
+
+class ScalableUnits(unittest.TestCase):
+    def su(self, plat, racks, planes, **be):
+        be.update({"planes": planes})
+        d = design(cluster={"platform": plat, "racks": racks}, backend=be)
+        return d["networks"]["backend"]
+
+    def test_vera_rubin_8_planes_su_is_14_racks(self):
+        be = self.su("vr-nvl144", 56, 8)
+        self.assertEqual((be["su_nodes"], be["su_racks"]), (252, 14))     # 256 leaf ports -> 14 x 18 trays
+        self.assertEqual(be["plane"]["num_su"], 4)
+
+    def test_helios_su_matches_vera_rubin(self):
+        # 2 Vulcano per GPU always in 2 plane groups: 2 / 4 / 8 planes -> 800G / 400G / 200G per plane
+        for planes, racks, speed in ((2, 3, 800), (4, 7, 400), (8, 14, 200)):
+            h = self.su("mi450-helios", 56, planes)
+            v = self.su("vr-nvl144", 56, planes)
+            self.assertEqual((h["su_racks"], h["endpoint_speed"], h["nic_groups"]), (racks, speed, 2))
+            self.assertEqual(h["su_racks"], v["su_racks"])
+
+    def test_gb300_su_whole_racks(self):
+        self.assertEqual(self.su("gb300-nvl72", 16, 2)["su_racks"], 3)    # 64 ports -> 3 racks
+        self.assertEqual(self.su("gb300-nvl72", 16, 4)["su_racks"], 7)    # 128 ports -> 7 racks
+
+    def test_node_alignment_and_forced_size(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"align": "node"})
+        self.assertEqual(d["networks"]["backend"]["su_nodes"], 256)
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"racks_per_su": 7})
+        self.assertEqual(d["networks"]["backend"]["su_racks"], 7)
+        bad = run_design({"cluster": {"platform": "vr-nvl144", "racks": 56}, "backend": {"planes": 8},
+                          "su": {"racks_per_su": 15}})
+        self.assertFalse(bad["ok"])
+
+
+class Growth(unittest.TestCase):
+    def plan(self, **growth):
+        return design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, growth=growth)
+
+    def test_default_is_one_full_build_phase(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024})
+        self.assertEqual([p["name"] for p in d["growth"]["phases"]], ["Full build"])
+
+    def test_phases_add_up_and_spines_are_day1(self):
+        d = self.plan(initial_sus=1, step_sus=1)
+        g = d["growth"]
+        self.assertEqual(g["su"]["num_su"], 4)
+        self.assertEqual([p["sus_added"] for p in g["phases"]], [1, 1, 1, 1])
+        self.assertTrue(all(c["ok"] for c in d["checks"] if "Growth" in c["check"]))
+        spines = 8 * d["networks"]["backend"]["plane"]["spines"]
+        leaves_su = 8 * d["networks"]["backend"]["rails_per_plane"]          # 8 planes x 4 rails
+        day1 = g["phases"][0]["switches_added"]["SSE-T8264S"]
+        self.assertEqual(day1, spines + leaves_su)
+        self.assertEqual(g["phases"][1]["switches_added"]["SSE-T8264S"], leaves_su)
+        self.assertEqual(g["phases"][-1]["gpus_cum"], 56 * 72)
+
+    def test_phase_in_racks_and_remainder(self):
+        g = self.plan(phases=[{"name": "Day-1", "racks": 14}])["growth"]
+        self.assertEqual([p["sus_added"] for p in g["phases"]], [1, 3])
+        self.assertEqual(g["phases"][1]["name"], "Remaining build-out")
+
+    def test_overshoot_is_trimmed(self):
+        g = self.plan(phases=[{"sus": 3}, {"sus": 3}])["growth"]
+        self.assertEqual([p["sus_added"] for p in g["phases"]], [3, 1])
+
+    def test_su_bom_and_core(self):
+        g = self.plan(initial_sus=2)["growth"]
+        parts = {i["part"]: i["qty"] for i in g["su_bom"]}
+        self.assertEqual(parts["SSE-T8264S"], 32)                     # one SU = 8 planes x 4 rail leaves
+        self.assertEqual({i["part"]: i["qty"] for i in g["core_bom"]}["SSE-T8264S"], 64)
+        self.assertEqual(parts["OSFP 1.6T 2xDR4 SMF (flat-top)"], 252 * 4)   # one dual-MPO optic per GPU cage
+
+
+class PortMaps(unittest.TestCase):
+    CASES = [
+        {"cluster": {"platform": "hgx-h100", "gpus": 128}},                                   # 1-tier
+        {"cluster": {"platform": "hgx-h100", "gpus": 256}},                                   # packed rails
+        {"cluster": {"platform": "hgx-h100", "gpus": 1024}, "backend": {"rail_optimized": False}},
+        {"cluster": {"platform": "hgx-h100", "gpus": 16384}},                                 # 3-tier
+        {"cluster": {"platform": "hgx-b300", "gpus": 8192}, "backend": {"planes": 4, "uplink_speed": "match"}},
+        {"cluster": {"platform": "vr-nvl144", "racks": 56}, "backend": {"planes": 8}},
+        {"cluster": {"platform": "mi450-helios", "racks": 28}, "backend": {"planes": 8}},     # NIC groups x split
+    ]
+
+    def test_every_leg_once_no_port_reused(self):
+        from aifabric.portmap import BackendPortMap
+        for cfg in self.CASES:
+            v = BackendPortMap(design(**cfg)).verify()
+            self.assertTrue(v["ok"], (cfg, v))
+
+    def test_helios_hybrid_wiring(self):
+        from aifabric.portmap import BackendPortMap
+        rows = list(BackendPortMap(design(cluster={"platform": "mi450-helios", "racks": 28},
+                                          backend={"planes": 8})).nic_rows(su=1))
+        first = rows[:8]                    # OSFP1 (odd cage) -> planes 1-4: port 1 GPU1 NIC1, port 2 GPU2 NIC3
+        self.assertEqual([r[1] for r in first], [1, 2, 3, 4] * 2)
+        self.assertEqual([(r[5], r[6], r[7], r[9]) for r in first],
+                         [("GPU1", "NIC1", "OSFP1/1", 1)] * 4 + [("GPU2", "NIC3", "OSFP1/2", 2)] * 4)
+        second = rows[8:16]                 # OSFP2 (even cage) -> planes 5-8: GPU1 NIC2, GPU2 NIC4
+        self.assertEqual([(r[1], r[5], r[6], r[7]) for r in second],
+                         [(p, "GPU1", "NIC2", "OSFP2/1") for p in range(5, 9)] +
+                         [(p, "GPU2", "NIC4", "OSFP2/2") for p in range(5, 9)])
+        self.assertTrue(all(r[11].endswith("-L1") for r in first[:4]))
+        self.assertEqual(len(rows), 252 * 8 * 4)            # SU1: 252 trays x 8 NICs x 4 legs
+        self.assertEqual(rows[0][4], "R001-T01")              # compute tray naming
+
+    def test_helios_gpu_nics_in_two_cages(self):
+        """GPU g owns adjacent NICs, each NIC goes to the adjacent cage (GPU1+GPU2 share OSFP1/2): a GPU's 2 NICs sit
+        in 2 different OSFP cages, and every GPU still reaches every plane."""
+        from aifabric.portmap import BackendPortMap
+        rows = list(BackendPortMap(design(cluster={"platform": "mi450-helios", "racks": 7},
+                                          backend={"planes": 4})).nic_rows(su=1))
+        tray = [r for r in rows if r[4] == "R001-T01"]
+        for g in range(1, 5):
+            mine = [r for r in tray if r[5] == "GPU%d" % g]
+            self.assertEqual(len({r[7].split("/")[0] for r in mine}), 2)
+            self.assertEqual(sorted({r[1] for r in mine}), [1, 2, 3, 4])
+            self.assertEqual(sorted({r[6] for r in mine}), ["NIC%d" % (2 * g - 1), "NIC%d" % (2 * g)])
+            pair = (g + 1) // 2                                    # GPUs 1-2 -> OSFP1-2, GPUs 3-4 -> OSFP3-4
+            self.assertEqual(sorted({r[7].split("/")[0] for r in mine}),
+                             ["OSFP%d" % (2 * pair - 1), "OSFP%d" % (2 * pair)])
+        # whole cages serve one plane pair: OSFP1 + OSFP3 -> planes 1-2, OSFP2 + OSFP4 -> planes 3-4
+        for cage, planes in (("OSFP1", [1, 2]), ("OSFP3", [1, 2]), ("OSFP2", [3, 4]), ("OSFP4", [3, 4])):
+            self.assertEqual(sorted({r[1] for r in tray if r[7].startswith(cage + "/")}), planes)
+
+    def test_portmap_check_in_design(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8})
+        c = [c for c in d["checks"] if c["check"].startswith("Port map")]
+        self.assertTrue(c and c[0]["ok"])
+
+
+class DualPortNics(unittest.TestCase):
+    def rows(self, plat, size, planes):
+        from aifabric.portmap import BackendPortMap
+        d = design(cluster=dict(platform=plat, **size), backend={"planes": planes})
+        return d, list(BackendPortMap(d).nic_rows(su=1))
+
+    def test_port_fans_out_to_two_or_four_planes(self):
+        for plat, size in (("vr-nvl144", {"racks": 56}), ("hgx-b300", {"gpus": 8192})):
+            for planes, fan in ((4, 2), (8, 4)):
+                if plat == "hgx-b300" and planes == 8:
+                    continue
+                d, rows = self.rows(plat, size, planes)
+                legs = {}
+                for r in rows:
+                    legs.setdefault((r[4], r[6], r[7]), set()).add(r[1])     # (node, NIC, port) -> planes
+                self.assertEqual({len(v) for v in legs.values()}, {fan}, (plat, planes))
+                self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_vr_8_planes_port1_planes_1_4_port2_planes_5_8(self):
+        d, rows = self.rows("vr-nvl144", {"racks": 56}, 8)
+        first = rows[:8]
+        self.assertEqual([(r[6], r[7], r[1]) for r in first],
+                         [("NIC1", 1, p) for p in (1, 2, 3, 4)] + [("NIC1", 2, p) for p in (5, 6, 7, 8)])
+        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 56 * 18 * 4)   # one optic per 1.6T cage
+
+    def test_no_port_splits_more_than_four(self):
+        for plat in ("hgx-b300", "gb300-nvl72", "vr-nvl144", "mi450-helios"):
+            d = design(cluster={"platform": plat, "racks": 16} if plat != "hgx-b300" else
+                       {"platform": plat, "gpus": 2048})
+            self.assertTrue(all(o.get("port_split", 1) <= 4 for o in d["networks"]["backend"]["options"]))
+
+
+class HeliosCage(unittest.TestCase):
+    def test_helios_matches_vera_rubin_optics(self):
+        h = design(cluster={"platform": "mi450-helios", "racks": 56}, backend={"planes": 8})
+        v = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8})
+        part = "OSFP 1.6T 2xDR4 SMF (flat-top)"
+        self.assertEqual(bom_qty(h, part), 56 * 18 * 4)                 # one 1.6T cage per GPU
+        self.assertEqual(bom_qty(h, part), bom_qty(v, part))
+        self.assertTrue(h["summary"]["checks_passed"], h["checks"])
+
+
+class Shuffles(unittest.TestCase):
+    def spec(self, plat, size, **be):
+        d = design(cluster=dict(platform=plat, **size), backend=be)
+        lg = [l for l in d["networks"]["backend"]["links"] if l["tier"] == "nic-leaf"][0]
+        return d, lg.get("shuffle")
+
+    def test_sizes(self):
+        vr = ("vr-nvl144", {"racks": 56})
+        cpo = {"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}
+        self.assertEqual(self.spec(*vr, planes=8)[1]["size"], "4x4")      # 1.6T dual MPO both ends
+        self.assertEqual(self.spec(*vr, planes=4)[1]["size"], "2x2")
+        self.assertEqual(self.spec(*vr, planes=8, **cpo)[1]["size"], "4x8")   # MMC-16 switch side
+        self.assertEqual(self.spec(*vr, planes=4, **cpo)[1]["size"], "2x4")
+        self.assertEqual(self.spec("mi450-helios", {"racks": 28}, planes=8)[1]["size"], "4x4")
+        self.assertEqual(self.spec("hgx-b300", {"gpus": 8192}, planes=4)[1]["size"], "2x2")
+        self.assertIsNone(self.spec(*vr, planes=2)[1])                    # no split -> no shuffle
+        self.assertIsNone(self.spec(*vr, planes=8, cabling="harness")[1])
+
+    def test_bom_uses_cassettes_not_harnesses(self):
+        d, sh = self.spec("vr-nvl144", {"racks": 56}, planes=8)
+        self.assertEqual(sh["count"], 4 * 4 * 2 * 63)                   # SUs x rails x port groups x ceil(252/4)
+        parts = [c["part"] for c in d["bom"]["consolidated"]]
+        self.assertTrue(any(p.startswith("Fiber shuffle cassette 4x4") for p in parts))
+        self.assertFalse(any("breakout harness" in p for p in parts if "MPO-16" in p))
+        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 56 * 18 * 4)   # NIC: dual MPO-12
+
+    def test_shuffle_wiring_verified(self):
+        from aifabric.portmap import BackendPortMap
+        for be in ({"planes": 8}, {"planes": 8, "leaf": "SSE-T8264C", "spine": "SSE-T8264C"}):
+            d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend=be)
+            v = BackendPortMap(d).verify()
+            self.assertTrue(v["ok"] and v["shuffle_errors"] == 0, v)
+
+
+class LayoutLengths(unittest.TestCase):
+    def test_rows_and_racks(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8})
+        lo = d["layout"]
+        self.assertEqual(len([r for r in lo["rows"] if r["kind"] == "compute"]), 4)   # one 14-rack SU per row
+        self.assertEqual(lo["compute_racks"], 56)
+        self.assertEqual(lo["patch_racks"], 16)        # 504 4x4 cassettes per SU / 160 per rack -> 4 per SU
+        self.assertEqual(lo["leaf_racks"], 16)         # 32 leaves per SU / 8 per rack
+        self.assertEqual(d["summary"]["network_racks"], lo["network_racks"])
+
+    def test_length_histograms_match_bom(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8})
+        cl = d["layout"]["cable_lengths"]
+        self.assertEqual(sum(cl["nic"].values()), 1008 * 8)        # one jumper per NIC port
+        self.assertEqual(sum(cl["sw"].values()), 2016 * 4)         # one per cassette output
+        jumpers = sum(c["qty"] for c in d["bom"]["consolidated"]
+                      if c["part"].startswith("MPO-12 APC SMF jumper (Type-B), ") and "backend" in c["networks"])
+        links = d["networks"]["backend"]["plane"]["leaves"] * 32 * 8
+        self.assertEqual(jumpers, 1008 * 8 + 2016 * 4 + links * 2)  # 1.6T leaf-spine = twin MPO-12
+        self.assertTrue(all(c["ok"] for c in d["checks"]), [c for c in d["checks"] if not c["ok"]])
+
+    def test_lengths_are_standard_and_plausible(self):
+        from aifabric.layout import DEFAULTS
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024})
+        for kind, h in d["layout"]["cable_lengths"].items():
+            for b in h:
+                self.assertIn(float(b), [float(x) for x in DEFAULTS["bins_m"]])
+                self.assertGreaterEqual(float(b), 5)        # 3 m rise/drop + 2 m slack minimum
+
+    def test_layout_options(self):
+        a = design(cluster={"platform": "hgx-h100", "gpus": 1024})["layout"]["cable_lengths"]["nic"]
+        b = design(cluster={"platform": "hgx-h100", "gpus": 1024},
+                   layout={"network_position": "middle"})["layout"]["cable_lengths"]["nic"]
+        mean = lambda h: sum(float(k) * v for k, v in h.items()) / sum(h.values())
+        self.assertLess(mean(b), mean(a))                   # middle-of-row network racks shorten NIC runs
+
+
+def bom_prefix(d, prefix):
+    return sum(c["qty"] for c in d["bom"]["consolidated"] if c["part"].startswith(prefix))
+
+
+class HeliosReference(unittest.TestCase):
+    """Supermicro Helios reference architecture: 140 racks, 4 planes, SSE-T8264S (Ref-Architecture_8264_140)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ROOT, "examples", "helios-140rack-4plane.yaml")) as fh:
+            cls.d = run_design(yaml.safe_load(fh))
+        # platform defaults alone must give the same design
+        cls.d2 = run_design({"cluster": {"platform": "mi450-helios", "racks": 140}, "backend": {"planes": 4}})
+
+    def sw(self, d, net, role):
+        return sum(s["qty"] for s in d["networks"][net]["switches"] if s["role"] == role)
+
+    def test_backend_rail_pods(self):
+        for d in (self.d, self.d2):
+            be = d["networks"]["backend"]
+            self.assertTrue(d["ok"])
+            self.assertEqual((be["su_racks"], be["plane"]["num_su"]), (7.0, 20))
+            self.assertEqual((self.sw(d, "backend", "leaf"), self.sw(d, "backend", "spine")), (320, 256))
+            pl = be["plane"]
+            self.assertEqual((pl["up_per_leaf"], pl["up_speed"], pl["spines"], pl["links_per_leaf_spine"]),
+                             (64, 800, 64, 1))
+            self.assertEqual(pl["leaf_down_links"][0], 126)          # 63 x 800G = 126 x 400G per leaf
+
+    def test_trunk_shuffles(self):
+        d = self.d
+        self.assertEqual(bom_prefix(d, "Shuffler trunk cable 2x2"), 10080)   # 4 per tray
+        self.assertEqual(bom_prefix(d, "Fiber shuffle cassette"), 0)
+        self.assertEqual(d["layout"]["patch_racks"], 0)
+        self.assertEqual(d["layout"]["leaf_racks"], 40)                    # 2 network racks per rail pod
+
+    def test_frontend(self):
+        for d in (self.d, self.d2):
+            fe = d["networks"]["frontend"]
+            self.assertEqual(fe["leaf_model"], "SSE-T8164")
+            self.assertEqual(fe["per_su_leaves"], [4] * 20)
+            self.assertEqual((fe["leaves"], fe["spines"], fe["up_per_leaf"], fe["up_speed"]), (80, 64, 64, 400))
+            for role in ("border-leaf", "storage-leaf", "control-leaf"):
+                self.assertEqual(self.sw(d, "frontend", role), 2)
+
+    def test_management(self):
+        for d in (self.d, self.d2):
+            ib = d["networks"]["inband"]
+            self.assertEqual((ib["access"], ib["aggs"], ib["cores"]), (53, 4, 2))
+            o = d["networks"]["oob"]
+            self.assertEqual(o["scheme"], "tiered")
+            self.assertEqual(self.sw(d, "oob", "oob-agg"), 6)             # SSE-F3648 for 140 compute racks
+            self.assertEqual(self.sw(d, "oob", "oob-net-agg"), 6)
+            self.assertEqual(self.sw(d, "oob", "oob-core"), 2)
+            self.assertEqual(o["leaves"], d["summary"]["network_racks"])  # one SSE-G3850 per network rack
+            self.assertEqual(bom_prefix(d, "Rack-integrated OOB switch"), 140)
+
+    def test_checks_pass(self):
+        for d in (self.d, self.d2):
+            self.assertTrue(d["summary"]["checks_passed"], [c for c in d["checks"] if not c["ok"]])
+            self.assertEqual(d["summary"]["switches_by_model"]["SSE-T8264S"], 576)

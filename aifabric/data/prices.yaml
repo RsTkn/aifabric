@@ -1,0 +1,10 @@
+# Unit prices (USD) keyed by BOM part number / part class exactly as it appears
+# in the generated BOM's "Part" column. Left empty on purpose: the tool never
+# invents prices. Copy this file, fill in your quote, and pass it with
+#   python -m aifabric design.yaml --prices my_prices.yaml
+#
+# Example:
+#   SSE-T8164: 0
+#   "OSFP 800G 2xDR4 SMF (finned-top)": 0
+#   "SONiC license (Enterprise Advanced, 3-yr)": 0
+prices: {}

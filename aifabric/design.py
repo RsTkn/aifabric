@@ -1,0 +1,1121 @@
+"""Top-level design: resolve inputs, size every network, build the BOM, validate."""
+from __future__ import annotations
+
+import copy
+import datetime
+import math
+from collections import OrderedDict
+from typing import Any, Dict, List, Optional
+
+from .catalog import Catalog, CatalogError
+from .clos import DesignError, ceil_div, leaf_plan, link_group, nic_end, plane_capacity, \
+    size_backend_plane, size_ethernet_fabric, spine_group, su_nodes_for, switch_end
+from .growth import build_growth
+from .optics import items_for_link_group
+
+DEFAULTS: Dict[str, Any] = {
+    "project": {"name": "AI Fabric", "customer": "", "author": ""},
+    "cluster": {"platform": "hgx-h100", "gpus": None, "nodes": None, "racks": None,
+                "nodes_per_rack": None, "overrides": {}},
+    # leaf/spine None -> platform default_backend (TH5 SSE-T8164 unless the platform says otherwise)
+    # planes: "auto" or an integer
+    # plane_mode: auto | port (split each NIC port) | nic (split NICs) | hybrid (both, e.g. Helios 2 NICs x 4)
+    # uplink_speed: auto | native | match (break uplinks out to endpoint speed for more radix)
+    # optics_style: 2xdr4 (twin MPO-12) | dr8 (MPO-16) for 8-lane point-to-point links
+    # cabling: auto | shuffle | harness — multiplane NIC-to-leaf cabling (auto = shuffle cassettes when possible)
+    # shuffle_form: cassette (patch-panel cassettes + jumpers) | trunk (shuffler trunk cable, no rack space)
+    # uplink_speed may also be a number (e.g. 800): break leaf uplinks out to exactly that speed
+    "backend": {"enabled": True, "leaf": None, "spine": None, "superspine": None, "cabling": "auto",
+                "shuffle_form": "cassette",
+                "planes": "auto", "plane_mode": "auto", "uplink_speed": "auto",
+                "oversubscription": 1.0, "rail_optimized": True,
+                "nic_media": "dr", "fabric_media": "dr", "speed": None, "optics_style": "2xdr4"},
+    # scalable unit: align = rack (round SU down to whole racks) | node; racks_per_su forces a size
+    "su": {"align": "rack", "racks_per_su": None},
+    # leaf_scope: cluster (pack endpoints onto the fewest leaves) | su (front-end leaves per back-end SU, racked
+    #   with the SU's back-end leaves). service_leaves: shared (storage / control nodes on compute leaves) |
+    #   dedicated (their own leaf pairs). edge_routers: external routers on the border leaves (links in the BOM).
+    "frontend": {"enabled": True, "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
+                 "dual_homed": True, "nic_media": "dr", "fabric_media": "dr", "border_leaves": 2,
+                 "leaf_scope": "cluster", "service_leaves": "shared", "edge_routers": 0,
+                 "edge_links_per_border": 1, "edge_speed": 400,
+                 "extra_endpoints": [
+                     {"name": "Head / login / service nodes", "count": 4, "ports": 2, "speed": 200,
+                      "cage": "QSFP112", "lane_gbps": 100}]},
+    "storage": {"enabled": True, "mode": "converged", "nodes": 8, "ports_per_node": 2, "speed": 400,
+                "cage": "QSFP112", "lane_gbps": 100, "model": "Storage node NIC",
+                "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
+                "nic_media": "dr", "fabric_media": "dr", "nodes_per_rack": 8},
+    # scheme: flat (OOB leaves in compute racks + one aggregation pair) | tiered (rack-integrated access in
+    #   compute racks -> compute aggregation pairs; one access switch per network rack -> network aggregation
+    #   pairs; both into an OOB core pair)
+    "oob": {"enabled": True, "scheme": "flat", "leaf": "SSE-G3748", "agg": "SSE-F3648", "reserve_ports_per_leaf": 4,
+            "max_racks_per_leaf": 4, "uplinks_per_leaf": 2, "uplink_media": "sr",
+            "console_servers": True,
+            "compute_access": "Rack-integrated OOB switch (supplied with the compute rack)",
+            "compute_access_uplinks": 2, "compute_access_speed": 25, "compute_agg": "SSE-F3648",
+            "network_access": "SSE-G3850", "network_access_per_rack": 1, "network_access_uplinks": 2,
+            "network_agg": "SSE-C4632SB", "core": "SSE-C4632SB", "core_count": 2},
+    # in-band management: per-node 1/10G ports -> access (packed) -> aggregation pairs -> core pair
+    "inband": {"enabled": False, "access": "SSE-F3648", "reserve_ports_per_access": 0, "uplinks_per_access": 2,
+               "agg": "SSE-C4632SB", "core": "SSE-C4632SB", "core_count": 2, "media": "sr"},
+    # leaf_rack_switches / core_rack_switches: per-rack switch limits for SU leaf racks and core racks
+    "network_racks": {"max_switches_per_rack": 8, "usable_ru": 42, "leaf_rack_switches": None,
+                      "core_rack_switches": None},
+    "spares": {"optics_pct": 5.0, "cables_pct": 2.0, "switch_per": 20},
+    "include_nics": False,
+    "sonic_license_term": "3-yr",
+    # layout: hall model for rack positions and cable lengths (see aifabric/layout.py DEFAULTS)
+    "layout": {},
+    # growth: phases [{name, sus|racks}] or initial_sus + step_sus; default = one full-build phase
+    "growth": {"phases": None, "initial_sus": None, "step_sus": None},
+}
+
+
+def deep_merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "overrides":
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+# ---------------------------------------------------------------------------
+
+def resolve_cluster(cfg: Dict[str, Any], cat: Catalog) -> Dict[str, Any]:
+    c = cfg["cluster"]
+    p = cat.platform(c["platform"], c.get("overrides"))
+    if c.get("nodes_per_rack"):
+        p["nodes_per_rack"] = int(c["nodes_per_rack"])
+    gpn, npr = int(p["gpus_per_node"]), int(p["nodes_per_rack"])
+    if c.get("nodes"):
+        nodes = int(c["nodes"])
+    elif c.get("racks"):
+        nodes = int(c["racks"]) * npr
+    elif c.get("gpus"):
+        nodes = ceil_div(int(c["gpus"]), gpn)
+    else:
+        raise DesignError("cluster needs one of: gpus, nodes, racks")
+    if p.get("rack_scale") and nodes % npr:
+        nodes = ceil_div(nodes, npr) * npr       # rack-scale systems ship as whole racks
+    racks = ceil_div(nodes, npr)
+    return {"platform": p, "nodes": nodes, "gpus": nodes * gpn, "racks": racks,
+            "gpus_per_node": gpn, "nodes_per_rack": npr}
+
+
+def _switch_inventory(net: str, role: str, model: Optional[str], qty: int, inv: List[Dict[str, Any]]):
+    if model and qty:
+        inv.append({"network": net, "role": role, "model": model, "qty": qty})
+
+
+# ---------------------------------------------------------------------------
+
+def _pick_nic_lane(nic: Dict[str, Any], leaf_lane: int) -> Dict[str, Any]:
+    nic = dict(nic)
+    opts = [int(x) for x in nic.get("lane_options") or [nic.get("lane_gbps", 100)]]
+    nic["lane_options"] = opts
+    nic["lane_gbps"] = leaf_lane if leaf_lane in opts else opts[0]
+    return nic
+
+
+def _backend_switches(b, cat, p):
+    dflt = p.get("default_backend") or {}
+    leaf = cat.switch(b.get("leaf") or dflt.get("leaf") or "SSE-T8164")
+    spine = cat.switch(b.get("spine") or dflt.get("spine") or leaf.model)
+    ss = cat.switch(b.get("superspine") or spine.model)
+    return leaf, spine, ss
+
+
+def _plane_label(G: int, S: int, speed: int, rails: int) -> str:
+    P = G * S
+    if P == 1:
+        return "1 plane"
+    if G == 1:
+        return "%d planes, NIC port split %dx%dG" % (P, S, speed)
+    if S == 1:
+        return "%d planes = %d port groups, each port to 1 plane at %dG" % (P, G, speed)
+    return "%d planes = %d port groups x each port to %d planes at %dG" % (P, G, S, speed)
+
+
+def _plane_mode(G: int, S: int) -> str:
+    if G * S == 1:
+        return "single"
+    if G == 1:
+        return "port"
+    if S == 1:
+        return "nic"
+    return "hybrid"
+
+
+def shuffle_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], plane: Dict[str, Any],
+                 G: int, S: int) -> Optional[Dict[str, Any]]:
+    """Fiber shuffle cassettes for NIC ports split across planes.
+
+    A NIC port is one MPO-12 (4 lanes, DR4). Its S legs go to S planes. A leaf connector carries the same plane's
+    legs from several nodes: 4 lanes on a pluggable dual-MPO port (MPO-12), 8 lanes on a CPO MMC-16 port.
+    One cassette = S switch-side connectors x k NIC-side connectors, k = legs per switch connector.
+      pluggable: 4 planes 2x2, 8 planes 4x4      CPO MMC-16: 4 planes 2x4, 8 planes 4x8
+    """
+    mode = (b.get("cabling") or "auto").lower()
+    if S < 2 or mode == "harness":
+        return None
+    if plane["tiers"] < 2 or plane["rails_per_leaf"] > 1 or not b.get("rail_optimized", True):
+        return None
+    nl = [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]
+    leaf = nl["b"]
+    n_lane = int(nic.get("lane_gbps", 100))
+    ln = int(nic["speed"]) // n_lane                       # lanes per NIC port (one MPO-12)
+    if ln != 4 or ln % S or nl["media"] in ("aoc", "dac"):
+        return None
+    lpl = ln // S                                          # lanes per leg
+    lp = leaf["port_speed"] // leaf["lane_gbps"]           # lanes per leaf port
+    if leaf["cage"] == "CPO":
+        ls, sw_conn = lp, leaf.get("connector") or "MMC-16"
+    else:
+        if lp % 4:
+            return None
+        ls, sw_conn = 4, "MPO-12"
+    if ls % lpl or leaf["lane_gbps"] != n_lane:
+        return None
+    k = ls // lpl                                          # legs per switch connector = NIC ports per cassette
+    if leaf["split"] % k:
+        return None
+    nodes, su_nodes, num_su = cl["nodes"], plane["su_nodes"], plane["num_su"]
+    per_rail_group = 0
+    for i in range(num_su):
+        n_i = min(su_nodes, nodes - i * su_nodes)
+        per_rail_group += ceil_div(n_i, k)
+    rails = int(nic["count"]) // G
+    count = per_rail_group * rails * G
+    form = str(b.get("shuffle_form") or "cassette").lower()
+    return {"size": "%dx%d" % (S, k), "form": "trunk" if form == "trunk" else "cassette",
+            "sw_conns": S, "nic_conns": k, "sw_conn": sw_conn, "lanes_per_leg": lpl,
+            "count": count, "nic_jumpers": nodes * int(nic["count"]), "sw_jumpers": count * S,
+            "leaf_conn_lanes": ls, "conns_per_leaf_port": lp // ls, "group_nodes": k}
+
+
+def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -> Dict[str, Any]:
+    """Size one back-end option: NICs split into G plane groups, each NIC port split S ways.
+    Planes = G x S. up = native|match (uplinks at native speed or broken out to endpoint speed)."""
+    b = cfg["backend"]
+    n_nics = int(nic0["count"])
+    port_speed = int(nic0["speed"])
+    P = G * S
+    if n_nics % G:
+        raise DesignError("%d NICs/node do not divide into %d groups" % (n_nics, G))
+    if port_speed % S:
+        raise DesignError("%dG port cannot split %d ways" % (port_speed, S))
+    rails, speed = n_nics // G, port_speed // S
+    lg = leaf.group("down") or leaf.uniform
+    nic = _pick_nic_lane(nic0, lg.lane_gbps)
+    lane = max(int(nic["lane_gbps"]), lg.lane_gbps)
+    if speed < lane:
+        raise DesignError("%dG per plane is below one %dG SerDes lane (%s / %s) — a %d-way port split is not "
+                          "possible" % (speed, lane, nic.get("model"), leaf.model, S))
+    nic_e = nic_end(nic, "GPU NIC", split=S)
+    oversub = float(b["oversubscription"])
+    lp_native = leaf_plan(leaf, speed, oversub)
+    up_speed = None
+    if up != "native":
+        us = speed if up == "match" else int(up)
+        if us >= lp_native["up_speed"]:
+            raise DesignError("uplinks already at endpoint speed")
+        if not lp_native["up_group"].split_factor(us):
+            raise DesignError("%s uplinks (%dG) cannot break out to %dG" % (leaf.model, lp_native["up_speed"], us))
+        up_lane = max(lp_native["up_group"].lane_gbps, spine_group(spine, lp_native["up_speed"]).lane_gbps)
+        if us < up_lane:
+            raise DesignError("%dG uplinks are below one %dG lane" % (us, up_lane))
+        up_speed = us
+    npr = cl["nodes_per_rack"]
+    ppc = int(nic.get("ports_per_cage", 1))
+    plane = size_backend_plane(cl["nodes"], rails, speed, nic_e, cl["nodes"] * n_nics // ppc, leaf, spine, ss,
+                               oversub, bool(b["rail_optimized"]), b["nic_media"], b["fabric_media"], P,
+                               up_speed, nodes_per_rack=npr, su_cfg=cfg.get("su") or {})
+    shuffle = shuffle_spec(b, cl, nic, plane, G, S)
+    if shuffle and shuffle["form"] == "trunk":
+        [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
+        plane["notes"].append(
+            "Multiplane cabling: %d shuffler trunk cables %s (%d per node). Each trunk takes %d NIC-cage MPO-12s "
+            "of one rail/port group (%d nodes) and lands %d %s connectors, one per plane, on the leaves — the "
+            "shuffle is inside the cable, so no patch panels or jumpers." % (
+                shuffle["count"], shuffle["size"], shuffle["count"] // max(cl["nodes"], 1),
+                shuffle["nic_conns"], shuffle["group_nodes"], shuffle["sw_conns"], shuffle["sw_conn"]))
+    elif shuffle:
+        [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
+        plane["notes"].append(
+            "Multiplane cabling: %d fiber shuffle cassettes %s (switch x NIC connectors). Each takes %d NIC-port "
+            "MPO-12s of one rail/port group and delivers %d %s leaf connectors, one per plane; no per-leg "
+            "harnesses." % (shuffle["count"], shuffle["size"], shuffle["nic_conns"], shuffle["sw_conns"],
+                            shuffle["sw_conn"]))
+    elif S > 1:
+        plane["notes"].append("Multiplane cabling uses breakout harnesses and one jumper per leg (cabling: harness, "
+                              "or the layout does not suit shuffle cassettes).")
+    # capacity at full build-out, counted in whole SUs
+    lp = leaf_plan(leaf, speed, oversub, up_speed)
+    su_n = su_nodes_for(lp["down_links_max"], npr, cfg.get("su") or {})
+    sg = spine_group(spine, lp["up_speed"])
+    k_sp = sg.count * sg.split_factor(lp["up_speed"])
+    ssg = spine_group(ss, lp["up_speed"])
+    k_ss = ssg.count * ssg.split_factor(lp["up_speed"])
+    gpn = cl["gpus_per_node"]
+    max2 = (k_sp // rails) * su_n * gpn
+    max3 = k_ss * ((k_sp // 2) // rails) * su_n * gpn
+    items, warns = [], []
+    for l in plane["links"]:
+        it, w = items_for_link_group(l, b.get("optics_style", "2xdr4"))
+        items += it
+        warns += w
+    errs = [w for w in warns if not w.startswith("NOTE:")]
+    sw = (plane["leaves"] + plane["spines"] + plane["superspines"]) * P
+    label = _plane_label(G, S, speed, rails) + (", uplinks %dG" % up_speed if up_speed else "")
+    return {"mode": _plane_mode(G, S), "planes": P, "nic_groups": G, "port_split": S,
+            "uplinks": "native" if up_speed is None else "%dG" % up_speed,
+            "uplink_speed": up_speed or lp_native["up_speed"],
+            "uplink_choice": up, "rails_per_plane": rails, "endpoint_speed": speed, "nic": nic,
+            "plane": plane, "tiers": plane["tiers"], "switches": sw,
+            "optics": sum(i["qty"] for i in items if i["section"] == "Optics"),
+            "fibers": sum(i["qty"] for i in items if i["section"] == "Cables"),
+            "su_nodes": plane["su_nodes"], "su_racks": round(plane["su_nodes"] / float(npr), 2),
+            "max_gpus_2tier": max2, "max_gpus_3tier": max3,
+            "compatible": not errs, "issues": errs, "label": label}
+
+
+def backend_options(cfg, cat, cl) -> List[Dict[str, Any]]:
+    b = cfg["backend"]
+    p = cl["platform"]
+    nic0 = dict(p["backend_nic"])
+    if b.get("speed"):
+        nic0["speed"] = int(b["speed"])
+    leaf, spine, ss = _backend_switches(b, cat, p)
+    n_nics = int(nic0["count"])
+    port_speed = int(nic0["speed"])
+    allowed = [int(x) for x in nic0["plane_options"]] if nic0.get("plane_options") else None
+    mode = b.get("plane_mode") or "auto"
+    uc = str(b.get("uplink_speed") or "auto").lower()
+    if uc in ("native", "match"):
+        ups = [uc]
+    elif uc.isdigit():
+        ups = [int(uc)]
+    else:
+        ups = None                          # auto: native, every breakout speed, endpoint speed
+
+    groups = [g for g in range(1, min(n_nics, 8) + 1) if n_nics % g == 0]
+    gpn = cl["gpus_per_node"]
+    npg = n_nics // gpn if n_nics % gpn == 0 else 1
+    if mode not in ("nic", "hybrid"):
+        # auto/port: keep any-to-any reachability — every GPU needs a NIC in every NIC group
+        groups = [g for g in groups if npg % g == 0]
+    fixed = int(nic0.get("nic_groups") or 0)
+    if fixed and n_nics % fixed == 0 and npg % fixed == 0:
+        groups = [fixed]
+    else:
+        fixed = 0                   # platform wiring: NICs always land in this many plane groups
+    # a NIC port fans out to at most 4 planes (4 planes = 2 groups x 2, 8 planes = 2 groups x 4)
+    splits = [s for s in (1, 2, 4) if port_speed % s == 0]
+    if allowed is None:
+        splits = [1]                       # platform declares no multiplane support
+    out, seen = [], set()
+    for G in groups:
+        for S in splits:
+            P = G * S
+            if allowed is not None and P not in allowed:
+                continue
+            m = _plane_mode(G, S)
+            if mode in ("nic", "port", "hybrid") and m not in (mode, "single") and not fixed:
+                continue                   # platforms with fixed port groups ignore the mode filter
+            up_list = ups
+            if up_list is None:
+                ug = leaf.group("up") or leaf.uniform
+                mid = [ug.speed // f for f in sorted(ug.breakout or [])
+                       if ug.speed % f == 0 and port_speed // S < ug.speed // f < ug.speed]
+                up_list = ["native"] + mid + ["match"]
+            for up in up_list:
+                key = (G, S, up)
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    out.append(_size_option(cfg, cat, cl, nic0, leaf, spine, ss, G, S, up))
+                except DesignError as e:
+                    if "already at endpoint speed" in str(e):
+                        continue
+                    out.append({"mode": m, "planes": P, "nic_groups": G, "port_split": S, "uplink_choice": up,
+                                "error": str(e),
+                                "label": _plane_label(G, S, port_speed // S, n_nics // G) + ", uplinks " + (
+                                    "%dG" % up if isinstance(up, int) else up)})
+    return out
+
+
+def _rank(o):
+    # ties on switches/optics: fewer planes, then fewer fibers/harnesses (e.g. 2x800G uplinks beat 4x400G)
+    return (0 if o["compatible"] else 1, o["tiers"], o["switches"], o["optics"], o["planes"], o["fibers"])
+
+
+BACKEND_FAMILIES = ["SSE-T8164", "SSE-T8264S", "SSE-T8264C"]
+
+
+def switch_comparison(cfg, cat, cl, chosen) -> List[Dict[str, Any]]:
+    """Best design per Supermicro back-end switch family (leaf = spine), for side-by-side choice."""
+    out = []
+    want = cfg["backend"].get("planes", "auto")
+    for model in BACKEND_FAMILIES:
+        c2 = copy.deepcopy(cfg)
+        c2["backend"].update({"leaf": model, "spine": model, "superspine": None})
+        sw = cat.switch(model)
+        row = {"model": model, "generation": sw.generation, "optics": sw.raw.get("optics", ""),
+               "cooling": sw.cooling, "ru": sw.ru}
+        try:
+            ok = [o for o in backend_options(c2, cat, cl) if "error" not in o]
+            if str(want).lower() != "auto":
+                ok = [o for o in ok if o["planes"] == int(want)]
+            if not ok:
+                raise DesignError("no valid plane option")
+            b = sorted(ok, key=_rank)[0]
+            row.update({"planes": b["planes"], "mode": b["mode"], "uplinks": b["uplinks"], "tiers": b["tiers"],
+                        "switches": b["switches"], "rack_units": b["switches"] * sw.ru, "optics": b["optics"],
+                        "fibers": b["fibers"], "max_gpus_2tier": b["max_gpus_2tier"],
+                        "compatible": b["compatible"], "issue": (b["issues"] or [""])[0],
+                        "label": b["label"]})
+        except (DesignError, CatalogError) as e:
+            row.update({"error": str(e)})
+        row["optics_desc"] = sw.raw.get("optics", "")
+        row["selected"] = (chosen["plane"]["leaf_model"] == model and chosen["plane"].get("spine_model") in (model, None))
+        out.append(row)
+    return out
+
+
+def design_backend(cfg, cat, cl) -> Dict[str, Any]:
+    b = cfg["backend"]
+    p = cl["platform"]
+    opts = backend_options(cfg, cat, cl)
+    ok = [o for o in opts if "error" not in o]
+    want = b.get("planes", "auto")
+    if str(want).lower() != "auto":
+        want = int(want)
+        cand = [o for o in ok if o["planes"] == want]
+        if not cand:
+            errs = "; ".join(o["error"] for o in opts if o["planes"] == want and "error" in o)
+            nic = p["backend_nic"]
+            allowed = nic.get("plane_options")
+            if allowed and want not in [int(x) for x in allowed]:
+                why = "This platform allows %s planes only." % "/".join(str(x) for x in allowed)
+            else:
+                why = "%d NICs per node do not divide evenly into %d planes." % (int(nic["count"]), want)
+            raise DesignError("Back-end: no valid %d-plane design for %s. %s" % (want, p["name"], errs or why))
+    else:
+        cand = ok
+        if not cand:
+            raise DesignError("Back-end: no valid design. " + "; ".join(o["error"] for o in opts))
+    best = sorted(cand, key=_rank)[0]
+    for o in ok:
+        o["selected"] = o is best
+    plane, P = best["plane"], best["planes"]
+    inv: List[Dict[str, Any]] = []
+    _switch_inventory("backend", "leaf", plane["leaf_model"], plane["leaves"] * P, inv)
+    _switch_inventory("backend", "spine", plane["spine_model"], plane["spines"] * P, inv)
+    _switch_inventory("backend", "super-spine", plane["superspine_model"], plane["superspines"] * P, inv)
+    nic = best["nic"]
+    E = cl["nodes"] * int(nic["count"])
+    notes = list(plane["notes"])
+    G, S = best["nic_groups"], best["port_split"]
+    if best["mode"] == "port":
+        notes.insert(0, "Multiplane: each %dG NIC port is split into %d x %dG legs, one per plane; every plane "
+                        "carries every GPU, so a plane failure costs 1/%d of bandwidth, not connectivity." % (
+                            int(nic["speed"]), P, best["endpoint_speed"], P))
+    elif best["mode"] == "hybrid":
+        notes.insert(0, "Multiplane: the node's %d NICs form %d groups (%d NICs each) and every %dG NIC port is split "
+                        "%d x %dG, giving %d x %d = %d planes. Every GPU has a NIC in each group, so every plane "
+                        "carries every GPU." % (int(nic["count"]), G, best["rails_per_plane"], int(nic["speed"]),
+                                                S, best["endpoint_speed"], G, S, P))
+    elif P > 1:
+        npg = int(nic["count"]) / float(cl["gpus_per_node"])
+        notes.insert(0, "Planes by NIC: %d of the node's %d NICs land in each plane." % (
+            best["rails_per_plane"], int(nic["count"])))
+        if npg < P:
+            notes.insert(1, "WARNING: with %.2g NIC(s) per GPU and %d planes, a GPU is not in every plane — GPUs in "
+                            "different planes reach each other only through the scale-up domain (rail-only/PXN)." % (npg, P))
+    if str(b.get("planes", "auto")).lower() == "auto":
+        notes.insert(0, "Plane count chosen automatically (fewest tiers, then fewest switches, then optics) "
+                        "from %d valid options — see Plane options." % len(ok))
+    # slim the option list for output (drop per-option plane internals)
+    summary_opts = []
+    for o in opts:
+        s = {k: v for k, v in o.items() if k not in ("plane", "nic")}
+        if "plane" in o:
+            s.update({"leaves": o["plane"]["leaves"] * o["planes"], "spines": o["plane"]["spines"] * o["planes"],
+                      "superspines": o["plane"]["superspines"] * o["planes"],
+                      "oversub": o["plane"]["achieved_oversub"]})
+        summary_opts.append(s)
+    return {"enabled": True, "planes": P, "plane_mode": best["mode"], "uplinks": best["uplinks"],
+            "nic_groups": G, "port_split": S, "su_nodes": best["su_nodes"], "su_racks": best["su_racks"],
+            "plane_desc": _plane_label(G, S, best["endpoint_speed"], best["rails_per_plane"]),
+            "su_gpus": best["su_nodes"] * cl["gpus_per_node"],
+            "switch_options": switch_comparison(cfg, cat, cl, best),
+            "rails_per_plane": best["rails_per_plane"], "nic": nic, "endpoint_speed": best["endpoint_speed"],
+            "oversub_requested": float(b["oversubscription"]),
+            "endpoints_total": E, "endpoints_per_plane": plane["endpoints"],
+            "bandwidth_tbps": E * int(nic["speed"]) / 1000.0, "plane": plane,
+            "max_gpus_2tier": best["max_gpus_2tier"], "max_gpus_3tier": best["max_gpus_3tier"],
+            "options": summary_opts, "switches": inv, "links": plane["links"], "notes": notes}
+
+
+def _even(n: int) -> int:
+    return n + (n % 2)
+
+
+def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
+    f = cfg["frontend"]
+    p = cl["platform"]
+    fe = p["frontend_nic"]
+    dedicated = str(f.get("service_leaves") or "shared").lower() == "dedicated"
+    compute = {"name": "Compute nodes (%s)" % p["name"], "count": cl["nodes"], "ports": int(fe["count"]),
+               "speed": int(fe["speed"]), "cage": fe["cage"], "lane_gbps": fe.get("lane_gbps", 100),
+               "model": fe.get("model", "FE NIC")}
+    classes = [compute]
+    for x in f.get("extra_endpoints") or []:
+        d = {"cage": "QSFP112", "lane_gbps": 100, "model": x.get("name", "extra")}
+        d.update(x)
+        d["_service"], d["_group"] = dedicated, "control"
+        classes.append(d)
+    s = cfg["storage"]
+    if s.get("enabled") and s.get("mode", "converged") == "converged":
+        classes.append({"name": "Storage nodes", "count": int(s["nodes"]), "ports": int(s["ports_per_node"]),
+                        "speed": int(s["speed"]), "cage": s["cage"], "lane_gbps": s["lane_gbps"],
+                        "model": s.get("model", "Storage NIC"), "_service": dedicated, "_group": "storage"})
+    leaf, spine = cat.switch(f["leaf"]), cat.switch(f["spine"])
+    oversub = float(f["oversubscription"])
+    dual = bool(f["dual_homed"])
+
+    # front-end leaves per back-end scalable unit (racked with that SU's back-end leaves)
+    per_su = None
+    if str(f.get("leaf_scope") or "cluster").lower() == "su" and be and be.get("enabled") \
+            and be["plane"]["num_su"] > 1:
+        dl = leaf_plan(leaf, int(compute["speed"]), oversub)["down_links_max"]
+        su_n = be["su_nodes"]
+        per_su = []
+        for i in range(be["plane"]["num_su"]):
+            n_i = min(su_n, cl["nodes"] - i * su_n)
+            k = max(ceil_div(n_i * compute["ports"], dl), 1)
+            per_su.append(_even(k) if dual else k)
+
+    # dedicated service leaf pairs (storage, control / head nodes)
+    service = OrderedDict()
+    if dedicated:
+        lp0 = leaf_plan(leaf, int(compute["speed"]), oversub)
+        for c in classes[1:]:
+            f_c = lp0["down_group"].split_factor(int(c["speed"])) if c.get("count") and c.get("ports") else 0
+            if f_c:          # native leaf ports needed by this class
+                service[c["_group"]] = service.get(c["_group"], 0) + int(c["count"]) * int(c["ports"]) / float(f_c)
+        for g, n in list(service.items()):
+            service[g] = max(2, _even(ceil_div(n, lp0["down_ports"])))
+    n_service = sum(service.values())
+    border = int(f.get("border_leaves", 0))
+    r = size_ethernet_fabric("frontend", classes, leaf, spine, oversub, dual, f["nic_media"],
+                             f["fabric_media"], border, leaves_override=sum(per_su) if per_su else None,
+                             service_leaves=n_service)
+    if not r.get("enabled"):
+        return r
+    if per_su:
+        r["per_su_leaves"] = per_su
+        r["notes"].append("Front-end leaves per scalable unit: %d (racked with the SU's back-end leaves); "
+                          "%d SU(s) -> %d compute leaves, %.1f of %d downlink ports used per leaf on average." % (
+                              per_su[0], len(per_su), sum(per_su), r["leaf_down_ports_used_avg"],
+                              r["leaf_down_ports"]))
+    r["service_leaf_groups"] = dict(service)
+    if service:
+        r["notes"].append("Dedicated service leaf pairs: %s." % ", ".join(
+            "%s %d" % (g, n) for g, n in service.items()))
+    # border leaves to external edge routers
+    edges = int(f.get("edge_routers") or 0)
+    if edges and border:
+        es = int(f.get("edge_speed") or 400)
+        dg = (leaf.group("down") or leaf.uniform)
+        n = border * edges * int(f.get("edge_links_per_border") or 1)
+        bl = switch_end(leaf, dg, es, "border-leaf")
+        er = {"kind": "device", "model": "Edge router (customer)", "label": "edge router", "cage": "QSFP112",
+              "lane_gbps": 100, "port_speed": es, "split": 1, "heatsink": "flat", "cooling": "n/a",
+              "connector": None}
+        r["links"].append(link_group("frontend", "border-edge", n, es, bl, er, f.get("fabric_media", "dr"),
+                                     a_ports=ceil_div(n, bl["split"]), b_ports=n))
+        r["notes"] = [x for x in r["notes"] if "external uplinks are not in this BOM" not in x]
+        r["notes"].append("%d border leaves x %d edge routers x %d link(s) at %dG SMF; edge-side optics must match "
+                          "the router's cages." % (border, edges, int(f.get("edge_links_per_border") or 1), es))
+        r["edge_routers"] = edges
+    inv: List[Dict[str, Any]] = []
+    _switch_inventory("frontend", "leaf", r["leaf_model"], r["leaves"], inv)
+    _switch_inventory("frontend", "border-leaf", r["leaf_model"], border, inv)
+    for g, n in service.items():
+        _switch_inventory("frontend", "%s-leaf" % g, r["leaf_model"], n, inv)
+    _switch_inventory("frontend", "spine", r["spine_model"], r["spines"], inv)
+    _switch_inventory("frontend", "super-spine", r["spine_model"], r.get("superspines", 0), inv)
+    r["switches"] = inv
+    return r
+
+
+def design_storage(cfg, cat, cl) -> Dict[str, Any]:
+    s = cfg["storage"]
+    if not s.get("enabled"):
+        return {"enabled": False}
+    if s.get("mode", "converged") == "converged":
+        return {"enabled": True, "mode": "converged", "nodes": int(s["nodes"]),
+                "notes": ["Storage is converged onto the front-end fabric (see front-end)."],
+                "switches": [], "links": []}
+    classes = [{"name": "Storage nodes", "count": int(s["nodes"]), "ports": int(s["ports_per_node"]),
+                "speed": int(s["speed"]), "cage": s["cage"], "lane_gbps": s["lane_gbps"],
+                "model": s.get("model", "Storage NIC")}]
+    p = cl["platform"]
+    sn = p.get("storage_nic")
+    if sn:   # compute nodes with dedicated storage NICs
+        classes.append({"name": "Compute storage NICs", "count": cl["nodes"], "ports": int(sn["count"]),
+                        "speed": int(sn["speed"]), "cage": sn["cage"], "lane_gbps": sn.get("lane_gbps", 100),
+                        "model": sn.get("model", "Storage NIC")})
+    r = size_ethernet_fabric("storage", classes, cat.switch(s["leaf"]), cat.switch(s["spine"]),
+                             float(s["oversubscription"]), True, s["nic_media"], s["fabric_media"], 0)
+    r["mode"] = "dedicated"
+    r["nodes"] = int(s["nodes"])
+    inv: List[Dict[str, Any]] = []
+    _switch_inventory("storage", "leaf", r["leaf_model"], r["leaves"], inv)
+    _switch_inventory("storage", "spine", r["spine_model"], r["spines"], inv)
+    _switch_inventory("storage", "super-spine", r["spine_model"], r.get("superspines", 0), inv)
+    r["switches"] = inv
+    if not sn:
+        r["notes"].append("Compute nodes reach storage through the front-end; this dedicated fabric links "
+                          "storage nodes and must be routed to the front-end spines (add "
+                          "cluster.overrides.storage_nic to give compute nodes dedicated storage NICs).")
+    return r
+
+
+def _dev_end(model: str, label: str, cage: str, speed: int, lane: int) -> Dict[str, Any]:
+    return {"kind": "device", "model": model, "label": label, "cage": cage, "lane_gbps": lane,
+            "port_speed": speed, "split": 1, "heatsink": "none", "cooling": "n/a", "connector": None}
+
+
+def _agg_pairs(n_links: int, per_agg_down: int) -> int:
+    """Aggregation switches (in pairs) for n_links access uplinks spread evenly over each pair."""
+    return 2 * max(1, ceil_div(n_links, 2 * per_agg_down))
+
+
+def _mgmt_core_links(net: str, tier: str, aggs: int, agg: Switch, core: Switch, cores: int, media: str):
+    ug = agg.group("up") or agg.uniform
+    cg = core.group("down") or core.uniform
+    n = aggs * cores
+    return link_group(net, tier, n, 100, switch_end(agg, ug, 100, "%s-agg" % net),
+                      switch_end(core, cg, 100, "%s-core" % net), media, n, n)
+
+
+def design_inband(cfg, cat, cl) -> Dict[str, Any]:
+    i = cfg.get("inband") or {}
+    if not i.get("enabled"):
+        return {"enabled": False, "switches": [], "links": []}
+    p = cl["platform"]
+    nic = p.get("inband_nic") or {"count": 1, "speed": 10, "model": "In-band management port"}
+    ports = cl["nodes"] * int(nic["count"])
+    speed = int(nic["speed"])
+    acc, agg, core = cat.switch(i["access"]), cat.switch(i["agg"]), cat.switch(i["core"])
+    dg, ug = acc.group("down") or acc.uniform, acc.group("up") or acc.uniform
+    usable = dg.count - int(i.get("reserve_ports_per_access") or 0)
+    n_acc = ceil_div(ports, usable)
+    upl = int(i.get("uplinks_per_access") or 2)
+    cores = int(i.get("core_count") or 2)
+    agg_down = (agg.group("down") or agg.uniform).count - (0 if agg.group("up") else cores)
+    aggs = _agg_pairs(n_acc * upl, agg_down)
+    media = i.get("media", "sr")
+    cage = "SFP+" if speed <= 10 else dg.cage
+    nic_e = {"kind": "nic", "model": nic.get("model", "in-band port"), "label": "Compute nodes", "cage": cage,
+             "lane_gbps": speed, "port_speed": speed, "split": 1, "heatsink": "flat", "cooling": "n/a",
+             "connector": None}
+    acc_e = {"kind": "switch", "model": acc.model, "label": "inband-access", "cage": cage, "lane_gbps": speed,
+             "port_speed": speed, "split": 1, "heatsink": "none", "cooling": acc.cooling, "connector": None}
+    links = [
+        link_group("inband", "node-access", ports, speed, nic_e, acc_e, media, ports, ports, note="Compute nodes"),
+        link_group("inband", "access-agg", n_acc * upl, ug.speed, switch_end(acc, ug, ug.speed, "inband-access"),
+                   switch_end(agg, agg.group("down") or agg.uniform, ug.speed, "inband-agg"), media,
+                   n_acc * upl, n_acc * upl),
+        _mgmt_core_links("inband", "agg-core", aggs, agg, core, cores, media),
+    ]
+    inv: List[Dict[str, Any]] = []
+    _switch_inventory("inband", "inband-access", acc.model, n_acc, inv)
+    _switch_inventory("inband", "inband-agg", agg.model, aggs, inv)
+    _switch_inventory("inband", "inband-core", core.model, cores, inv)
+    notes = ["%d in-band ports (%d x %dG per node) on %d %s access switches (%d usable ports each, packed "
+             "across racks)." % (ports, int(nic["count"]), speed, n_acc, acc.model, usable),
+             "Each access switch uplinks %d x %dG, one to each switch of an aggregation pair (%d %s, %d pair(s)); "
+             "every aggregation switch has 1 x 100G to each of %d %s core switches." % (
+                 upl, ug.speed, aggs, agg.model, aggs // 2, cores, core.model)]
+    return {"enabled": True, "ports": ports, "access": n_acc, "aggs": aggs, "cores": cores,
+            "access_model": acc.model, "agg_model": agg.model, "core_model": core.model,
+            "switches": inv, "links": links, "notes": notes}
+
+
+def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, extra_nodes: int,
+                       net_racks: int) -> Dict[str, Any]:
+    o = cfg["oob"]
+    p = cl["platform"]
+    media = o.get("uplink_media", "sr")
+    cores = int(o.get("core_count") or 2)
+    core = cat.switch(o["core"])
+    # compute racks: rack-integrated access switch (or a catalog switch) per rack
+    ca_name = o["compute_access"]
+    ca_sw = cat.switches.get(cat.aliases.get(ca_name, ca_name))
+    cupl, cspd = int(o.get("compute_access_uplinks") or 2), int(o.get("compute_access_speed") or 25)
+    cagg = cat.switch(o["compute_agg"])
+    cagg_dg = cagg.group("down") or cagg.uniform
+    c_links = cl["racks"] * cupl
+    caggs = _agg_pairs(c_links, cagg_dg.count)
+    per_rack = cl["nodes_per_rack"] * int(p["oob_ports_per_node"]) + int(p["oob_ports_per_rack"])
+    # network racks: one access switch per rack (more if the rack's switches need more ports)
+    na = cat.switch(o["network_access"])
+    na_dg, na_ug = na.group("down") or na.uniform, na.group("up") or na.uniform
+    nagg = cat.switch(o["network_agg"])
+    nagg_down = (nagg.group("down") or nagg.uniform).count - (0 if nagg.group("up") else cores)
+    nupl = int(o.get("network_access_uplinks") or 2)
+    console = net_racks if o.get("console_servers") else 0
+    infra = data_switches + storage_nodes + extra_nodes + console
+    n_na = max(net_racks * int(o.get("network_access_per_rack") or 1), 1)
+    for _ in range(3):
+        naggs = _agg_pairs(n_na * nupl, nagg_down)
+        mgmt_ports = infra + caggs + naggs + cores + n_na
+        n_na = max(n_na, ceil_div(mgmt_ports, na_dg.count - int(o.get("reserve_ports_per_leaf") or 0)))
+    naggs = _agg_pairs(n_na * nupl, nagg_down)
+    mgmt_ports = infra + caggs + naggs + cores + n_na
+    ca_end = (switch_end(ca_sw, ca_sw.group("up") or ca_sw.uniform, cspd, "oob-access") if ca_sw else
+              _dev_end(ca_name, "compute-rack OOB access", "SFP28", cspd, 25))
+    links = [
+        link_group("oob", "access-agg", c_links, cspd, ca_end, switch_end(cagg, cagg_dg, cspd, "oob-agg"),
+                   media, c_links, c_links, note="compute racks"),
+        link_group("oob", "device-leaf", mgmt_ports, 1, _dev_end("BMC/mgmt port", "device", "RJ45", 1, 1),
+                   switch_end(na, na_dg, 1, "oob-leaf"), "copper", mgmt_ports, mgmt_ports, note="network racks"),
+        link_group("oob", "leaf-agg", n_na * nupl, na_ug.speed, switch_end(na, na_ug, na_ug.speed, "oob-leaf"),
+                   switch_end(nagg, nagg.group("down") or nagg.uniform, na_ug.speed, "oob-agg"), media,
+                   n_na * nupl, n_na * nupl, note="network racks"),
+        _mgmt_core_links("oob", "agg-core", caggs, cagg, core, cores, media),
+        _mgmt_core_links("oob", "agg-core", naggs, nagg, core, cores, media),
+    ]
+    inv: List[Dict[str, Any]] = []
+    if ca_sw:
+        _switch_inventory("oob", "oob-access", ca_sw.model, cl["racks"], inv)
+    _switch_inventory("oob", "oob-agg", cagg.model, caggs, inv)
+    _switch_inventory("oob", "oob-leaf", na.model, n_na, inv)
+    _switch_inventory("oob", "oob-net-agg", nagg.model, naggs, inv)
+    _switch_inventory("oob", "oob-core", core.model, cores, inv)
+    notes = ["Compute racks: %d x %s (%d OOB ports per rack), each %d x %dG up to a %s aggregation pair "
+             "(%d switches)." % (cl["racks"], ca_name, per_rack, cupl, cspd, cagg.model, caggs),
+             "Network racks: %d x %s (%d per network rack, %d network racks) serving %d switch/server management "
+             "ports, each %d x %dG up to a %s aggregation pair (%d switches)." % (
+                 n_na, na.model, int(o.get("network_access_per_rack") or 1), net_racks, mgmt_ports, nupl,
+                 na_ug.speed, nagg.model, naggs),
+             "OOB core: %d x %s; every aggregation switch has 1 x 100G to each core switch. Core uplinks to the DC "
+             "management network / firewall are not in this BOM." % (cores, core.model)]
+    return {"enabled": True, "scheme": "tiered", "ports": cl["racks"] * per_rack + mgmt_ports,
+            "compute_ports": cl["racks"] * per_rack, "infra_ports": mgmt_ports, "leaves": n_na,
+            "aggs": caggs + naggs, "cores": cores, "compute_access": cl["racks"],
+            "compute_access_model": ca_name, "compute_access_supplied": not ca_sw,
+            "network_racks": net_racks, "console_servers": console, "switches": inv, "links": links,
+            "notes": notes}
+
+
+def design_oob(cfg, cat, cl, data_switches: int, storage_nodes: int, extra_nodes: int,
+               net_racks: int = 0) -> Dict[str, Any]:
+    o = cfg["oob"]
+    if not o.get("enabled"):
+        return {"enabled": False, "switches": [], "links": []}
+    if str(o.get("scheme") or "flat").lower() == "tiered":
+        if not net_racks:
+            net_racks = ceil_div(data_switches, int(cfg["network_racks"]["max_switches_per_rack"])) \
+                if data_switches else 1
+        return _design_oob_tiered(cfg, cat, cl, data_switches, storage_nodes, extra_nodes, net_racks)
+    leaf, agg = cat.switch(o["leaf"]), cat.switch(o["agg"])
+    dg, ug = leaf.group("down"), leaf.group("up")
+    usable = dg.count - int(o["reserve_ports_per_leaf"])
+    p = cl["platform"]
+    per_rack = cl["nodes_per_rack"] * int(p["oob_ports_per_node"]) + int(p["oob_ports_per_rack"])
+    if per_rack > usable:
+        leaves_per_rack = ceil_div(per_rack, usable)
+        compute_leaves = leaves_per_rack * cl["racks"]
+        racks_per_leaf = 1
+    else:
+        racks_per_leaf = max(1, min(int(o["max_racks_per_leaf"]), usable // per_rack))
+        compute_leaves = ceil_div(cl["racks"], racks_per_leaf)
+    compute_ports = cl["racks"] * per_rack
+
+    net_racks_est = ceil_div(data_switches, int(cfg["network_racks"]["max_switches_per_rack"])) if data_switches else 0
+    console = net_racks_est if o.get("console_servers") else 0
+    infra_ports = data_switches + storage_nodes + extra_nodes + console
+    # the OOB leaves and aggs themselves get their own mgmt ports too
+    infra_leaves = ceil_div(infra_ports, usable) if infra_ports else 0
+    for _ in range(3):
+        leaves_total = compute_leaves + infra_leaves
+        upl = int(o["uplinks_per_leaf"])
+        agg_dg = agg.group("down") or agg.uniform
+        aggs = max(2, ceil_div(leaves_total * upl, agg_dg.count))
+        if aggs % 2:
+            aggs += 1
+        infra_leaves = ceil_div(infra_ports + leaves_total + aggs, usable)
+    leaves_total = compute_leaves + infra_leaves
+    total_ports = compute_ports + infra_ports + leaves_total + aggs
+
+    up_speed = ug.speed
+    links = [
+        link_group("oob", "device-leaf", total_ports, 1,
+                   {"kind": "device", "model": "BMC/mgmt port", "label": "device", "cage": "RJ45",
+                    "lane_gbps": 1, "port_speed": 1, "split": 1, "heatsink": "none", "cooling": "n/a"},
+                   switch_end(leaf, dg, 1, "oob-leaf"), "copper", total_ports, total_ports),
+        link_group("oob", "leaf-agg", leaves_total * upl, up_speed,
+                   switch_end(leaf, ug, up_speed, "oob-leaf"),
+                   switch_end(agg, agg.group("down") or agg.uniform, up_speed, "oob-agg"),
+                   o.get("uplink_media", "sr"), leaves_total * upl, leaves_total * upl),
+    ]
+    inv: List[Dict[str, Any]] = []
+    _switch_inventory("oob", "oob-leaf", leaf.model, leaves_total, inv)
+    _switch_inventory("oob", "oob-agg", agg.model, aggs, inv)
+    notes = [f"{per_rack} OOB ports per compute rack; {racks_per_leaf} rack(s) per OOB leaf "
+             f"({usable} usable of {dg.count} ports).",
+             "OOB aggregation pair uplinks to the DC management core/firewall are not in this BOM."]
+    return {"enabled": True, "ports": total_ports, "compute_ports": compute_ports,
+            "infra_ports": infra_ports, "leaves": leaves_total, "aggs": aggs,
+            "console_servers": console, "switches": inv, "links": links, "notes": notes}
+
+
+# ---------------------------------------------------------------------------
+
+# What makes each BOM line grow (used by the growth / phase plan):
+#   sus    one block per back-end scalable unit (leaves, leaf uplinks, spine-side optics for that SU)
+#   nodes  scales with compute nodes (NIC optics, front-end compute leaves)
+#   racks  scales with compute racks (OOB leaves and patching)
+#   core   back-end spines / super-spines — deployed for the target size on day 1
+#   common shared infrastructure — day 1 (front-end spines, border, storage, OOB aggregation, consoles)
+def line_driver(net: str, kind: str, key: str, note: str = "") -> str:
+    if net == "backend":
+        if kind == "switch":
+            return "sus" if key == "leaf" else "core"
+        return {"nic-leaf": "nodes", "leaf-spine": "sus"}.get(key, "core")
+    if net == "frontend":
+        if kind == "switch":
+            return "nodes" if key == "leaf" else "common"
+        if key == "border-edge":
+            return "common"
+        if key == "nic-leaf":
+            return "nodes" if note.startswith("Compute") else "common"
+        return "nodes" if key == "leaf-spine" else "common"
+    if net == "oob":
+        if kind == "switch":
+            return "racks" if key in ("oob-leaf", "oob-access") else "common"
+        if key in ("access-agg", "device-leaf", "leaf-agg"):
+            return "racks"
+        return "common"
+    if net == "inband":
+        if kind == "switch":
+            return "nodes" if key == "inband-access" else "common"
+        return "nodes" if key in ("node-access", "access-agg") else "common"
+    return "common"
+
+
+SCOPE = {"sus": "Per SU", "nodes": "Per SU", "racks": "Per SU", "core": "Core", "common": "Common"}
+
+
+def spares_for(section: str, qty: int, sp: Dict[str, Any]) -> int:
+    if section == "Switches":
+        return ceil_div(qty, int(sp["switch_per"])) if sp["switch_per"] and qty else 0
+    if section == "Optics":
+        return int(math.ceil(qty * float(sp["optics_pct"]) / 100.0))
+    if section == "Cables":
+        return int(math.ceil(qty * float(sp["cables_pct"]) / 100.0))
+    return 0
+
+
+def split_by_length(it: Dict[str, Any], hist) -> List[Dict[str, Any]]:
+    """Split one jumper line into standard-length lines using a back-end length histogram."""
+    n = sum(hist.values()) if hist else 0
+    if not n:
+        return [it]
+    out, done = [], 0
+    bins = sorted(hist)
+    for i, b in enumerate(bins):
+        q = it["qty"] - done if i == len(bins) - 1 else int(round(it["qty"] * hist[b] / float(n)))
+        done += q
+        if q:
+            out.append(dict(it, part="%s, %g m" % (it["part"], b), qty=q,
+                            description=it["description"].replace("length per floor plan", "%g m standard length" % b)))
+    return out
+
+
+def build_bom(cfg, cat, nets: Dict[str, Dict[str, Any]], cl, lengths=None) -> Dict[str, Any]:
+    lines: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    for name, n in nets.items():
+        if not n.get("enabled"):
+            continue
+        for s in n.get("switches", []):
+            sw = cat.switch(s["model"])
+            drv = line_driver(name, "switch", s["role"])
+            unit = 2 if (name == "frontend" and s["role"] == "leaf") else 1
+            lines.append({"section": "Switches", "network": name, "part": sw.model,
+                          "description": "%s — %s" % (sw.description, sw.asic), "qty": s["qty"],
+                          "notes": s["role"], "driver": drv, "unit": unit})
+            if "SONiC" in (sw.nos or ""):
+                lines.append({"section": "Software", "network": name,
+                              "part": "SONiC license (%s, %s)" % (
+                                  "Enterprise Advanced" if "Enterprise" in sw.nos else "standard",
+                                  cfg.get("sonic_license_term", "3-yr")),
+                              "description": "%s support/license per switch" % sw.nos,
+                              "qty": s["qty"], "notes": sw.model, "driver": drv, "unit": unit})
+        for lg in n.get("links", []):
+            items, w = items_for_link_group(lg, cfg["backend"].get("optics_style", "2xdr4"))
+            if lengths and name == "backend":
+                split = []
+                for it in items:
+                    kind = it.get("len_kind")
+                    if kind == "link":
+                        kind = "nic" if lg["tier"] == "nic-leaf" else lg["tier"]
+                    split += split_by_length(it, lengths.get(kind)) if kind else [it]
+                items = split
+            drv = line_driver(name, "link", lg["tier"], lg.get("note", ""))
+            for it in items:
+                it["driver"], it["unit"] = drv, 1
+            lines += items
+            warnings += w
+    oob = nets.get("oob", {})
+    if oob.get("compute_access_supplied"):
+        lines.append({"section": "Infrastructure", "network": "oob", "part": oob["compute_access_model"],
+                      "description": "One per compute rack, 1G to every tray BMC; supplied with the rack (not a "
+                                     "Supermicro switch) — listed so its uplink optics are accounted for",
+                      "qty": oob["compute_access"], "notes": "1 per compute rack", "driver": "racks", "unit": 1})
+    if nets.get("oob", {}).get("console_servers"):
+        lines.append({"section": "Infrastructure", "network": "oob", "part": "48-port serial console server",
+                      "description": "Out-of-band serial console (vendor of choice)",
+                      "qty": nets["oob"]["console_servers"], "notes": "1 per network rack",
+                      "driver": "common", "unit": 1})
+        n_sw = sum(s["qty"] for n in nets.values() for s in n.get("switches", []))
+        lines.append({"section": "Cables", "network": "oob", "part": "RJ45 serial console cable",
+                      "description": "Switch console to console server", "qty": n_sw, "notes": "all switches",
+                      "driver": "common", "unit": 1})
+    if cfg.get("include_nics"):
+        p = cl["platform"]
+        for key, label in (("backend_nic", "Back-end NIC"), ("frontend_nic", "Front-end NIC")):
+            nic = p[key]
+            lines.append({"section": "NICs", "network": "backend" if key == "backend_nic" else "frontend",
+                          "part": nic.get("model", label), "description": "%s %dx%dG" % (
+                              label, nic["count"], nic["speed"]),
+                          "qty": cl["nodes"], "notes": "per node (usually ships with the server)",
+                          "driver": "nodes", "unit": 1})
+
+    # consolidate
+    sp = cfg["spares"]
+    cons: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+    order = ["Switches", "Software", "Optics", "Cables", "NICs", "Infrastructure"]
+    for ln in sorted(lines, key=lambda x: (order.index(x["section"]) if x["section"] in order else 99)):
+        k = ln["part"]
+        if k not in cons:
+            cons[k] = {"section": ln["section"], "part": k, "description": ln["description"], "qty": 0,
+                       "networks": [], "scope": []}
+        cons[k]["qty"] += ln["qty"]
+        sc = SCOPE.get(ln.get("driver", "common"), "Common")
+        if sc not in cons[k]["scope"]:
+            cons[k]["scope"].append(sc)
+        if ln["network"] not in cons[k]["networks"]:
+            cons[k]["networks"].append(ln["network"])
+    total_known = 0.0
+    missing_price = 0
+    for c in cons.values():
+        c["spares"] = spares_for(c["section"], c["qty"], sp)
+        c["scope"] = " + ".join(c["scope"])
+        c["total"] = c["qty"] + c["spares"]
+        c["unit_price"] = cat.price(c["part"])
+        c["ext_price"] = round(c["unit_price"] * c["total"], 2) if c["unit_price"] is not None else None
+        if c["ext_price"] is None:
+            missing_price += 1
+        else:
+            total_known += c["ext_price"]
+        c["networks"] = ", ".join(c["networks"])
+    return {"lines": lines, "consolidated": list(cons.values()), "warnings": warnings,
+            "priced_total": round(total_known, 2), "unpriced_lines": missing_price}
+
+
+# ---------------------------------------------------------------------------
+
+def validate(cl, nets, bom) -> List[Dict[str, Any]]:
+    checks: List[Dict[str, Any]] = []
+
+    def chk(name, ok, detail):
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+
+    be = nets.get("backend", {})
+    if be.get("enabled"):
+        pl = be["plane"]
+        n_nics = int(be["nic"]["count"])
+        ports = cl["nodes"] * n_nics
+        G, S = be["nic_groups"], be["port_split"]
+        chk("Back-end endpoints balanced across planes",
+            ports % G == 0 and pl["endpoints"] == ports // G and pl["endpoints"] * be["planes"] == ports * S,
+            "%d endpoints per plane x %d planes (%d NIC groups x %d-way port split) = %d NIC ports x %d legs" % (
+                pl["endpoints"], be["planes"], G, S, ports, S))
+        chk("Leaf downlink ports within radix", pl["leaf_down_ports_used_max"] <= pl["leaf_down_ports"] or
+            pl["tiers"] == 1, "max used %d of %d" % (pl["leaf_down_ports_used_max"], pl["leaf_down_ports"]))
+        nic_leaf = [l for l in be["links"] if l["tier"] == "nic-leaf"][0]
+        ppc = int(be["nic"].get("ports_per_cage", 1))
+        chk("NIC-side optics = NIC cages", nic_leaf["a_total"] * ppc == ports,
+            "%d NIC optics for %d NIC ports (%d port(s) per cage)" % (nic_leaf["a_total"], ports, ppc))
+        if pl["tiers"] >= 2:
+            chk("Spine ports within radix", pl["spine_ports_used"] <= pl["spine_ports"],
+                "%d of %d per spine" % (pl["spine_ports_used"], pl["spine_ports"]))
+            bw = sum(pl["leaf_down_links"]) * be["endpoint_speed"] * be["planes"]
+            chk("Injection bandwidth = leaf downlink bandwidth (all planes)",
+                bw == ports * int(be["nic"]["speed"]), "%.1f Tb/s" % (bw / 1000.0))
+        chk("Achieved oversubscription reported", True,
+            "%.2f:1 at the leaf (requested %.2f:1)" % (pl["achieved_oversub"], be.get("oversub_requested", 1.0)) if pl["tiers"] > 1
+            else "single-switch plane — no oversubscription")
+    oob = nets.get("oob", {})
+    if oob.get("scheme") == "tiered":
+        chk("OOB: one access switch per network rack", oob["leaves"] >= oob["network_racks"],
+            "%d access switches for %d network racks" % (oob["leaves"], oob["network_racks"]))
+    for name in ("frontend", "storage"):
+        n = nets.get(name, {})
+        if n.get("enabled") and n.get("leaves"):
+            chk("%s leaves within downlink radix" % name,
+                n["leaf_down_ports_used_avg"] <= n["leaf_down_ports"],
+                "%.1f of %d ports avg per leaf" % (n["leaf_down_ports_used_avg"], n["leaf_down_ports"]))
+    for lg in [l for n in nets.values() for l in n.get("links", [])]:
+        if lg["a"]["kind"] == "switch" and lg["b"]["kind"] == "switch":
+            ok = lg["a_ports"] * lg["a"]["split"] >= lg["links"] and lg["b_ports"] * lg["b"]["split"] >= lg["links"]
+            if not ok:
+                chk("Port count covers links (%s %s)" % (lg["network"], lg["tier"]), False,
+                    "a=%d b=%d links=%d" % (lg["a_ports"], lg["b_ports"], lg["links"]))
+    errs = [w for w in bom["warnings"] if not w.startswith("NOTE:")]
+    chk("No optics/lane compatibility warnings", not errs,
+        "; ".join(errs) if errs else "all link ends use matching lane rates")
+    return checks
+
+
+# ---------------------------------------------------------------------------
+
+def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[str, Any]:
+    cat = cat or Catalog()
+    plat = ((user_cfg or {}).get("cluster") or {}).get("platform") or DEFAULTS["cluster"]["platform"]
+    pdef = (cat.platforms.get(plat) or {}).get("config_defaults") or {}
+    cfg = deep_merge(deep_merge(DEFAULTS, pdef), user_cfg or {})
+    try:
+        cl = resolve_cluster(cfg, cat)
+        nets: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        nets["backend"] = design_backend(cfg, cat, cl) if cfg["backend"].get("enabled") else {"enabled": False}
+        nets["frontend"] = design_frontend(cfg, cat, cl, nets["backend"]) if cfg["frontend"].get("enabled") \
+            else {"enabled": False}
+        nets["storage"] = design_storage(cfg, cat, cl)
+        nets["inband"] = design_inband(cfg, cat, cl)
+        data_sw = sum(s["qty"] for n in nets.values() for s in n.get("switches", []))
+        extra = sum(int(x.get("count", 0)) for x in (cfg["frontend"].get("extra_endpoints") or [])) \
+            if cfg["frontend"].get("enabled") else 0
+        st_nodes = int(cfg["storage"]["nodes"]) if cfg["storage"].get("enabled") else 0
+        nets["oob"] = design_oob(cfg, cat, cl, data_sw, st_nodes, extra)
+    except (CatalogError, DesignError) as e:
+        return {"ok": False, "error": str(e), "config": cfg}
+
+    # network racks
+    nr = cfg["network_racks"]
+    all_sw = [s for n in nets.values() for s in n.get("switches", [])]
+    big = [s for s in all_sw if s["role"] not in ("oob-leaf",)]
+    n_big = sum(s["qty"] for s in big)
+    ru = sum(s["qty"] * cat.switch(s["model"]).ru for s in big)
+    net_racks = max(ceil_div(n_big, int(nr["max_switches_per_rack"])), ceil_div(ru, int(nr["usable_ru"]))) if n_big else 0
+
+    layout, lengths = None, None
+    if nets["backend"].get("enabled"):
+        from .portmap import BackendPortMap
+        from .layout import Layout
+        dd = {"config": cfg, "cluster": cl, "networks": nets, "platform": cl["platform"]}
+        cnt = BackendPortMap(dd).counts()
+        if cnt["nic_leaf"] + cnt["fabric"] <= 400000:
+            try:
+                lay = Layout(dd, cat)
+                layout = lay.summary()
+                lengths = lay.histograms()
+                layout["cable_lengths"] = {k: {("%g" % b): c for b, c in sorted(v.items())}
+                                           for k, v in lengths.items() if v}
+                net_racks = layout["network_racks"]
+                # tiered OOB puts an access switch in every network rack: re-size it for the real rack count
+                for _ in range(3):
+                    if not (nets["oob"].get("scheme") == "tiered" and nets["oob"]["network_racks"] != net_racks):
+                        break
+                    nets["oob"] = design_oob(cfg, cat, cl, data_sw, st_nodes, extra, net_racks)
+                    lay = Layout(dd, cat)
+                    layout = lay.summary()
+                    lengths = lay.histograms()
+                    layout["cable_lengths"] = {k: {("%g" % b): c for b, c in sorted(v.items())}
+                                               for k, v in lengths.items() if v}
+                    net_racks = layout["network_racks"]
+            except ValueError as e:
+                layout = {"error": str(e)}
+    all_sw = [s for n in nets.values() for s in n.get("switches", [])]          # OOB may have been re-sized
+    ru = sum(s["qty"] * cat.switch(s["model"]).ru for s in all_sw if s["role"] not in ("oob-leaf",))
+    bom = build_bom(cfg, cat, nets, cl, lengths)
+    try:
+        growth = build_growth(cfg, cl, nets, bom, spares_for)
+    except DesignError as e:
+        return {"ok": False, "error": "Growth: %s" % e, "config": cfg}
+    checks = validate(cl, nets, bom)
+    # phases must add up to the full BOM
+    tot = {}
+    for ph in growth["phases"]:
+        for it in ph["items"]:
+            tot[it["part"]] = tot.get(it["part"], 0) + it["qty"]
+    mism = [c["part"] for c in bom["consolidated"] if tot.get(c["part"], 0) != c["qty"]]
+    if nets["backend"].get("enabled"):
+        from .portmap import BackendPortMap
+        pm = BackendPortMap({"networks": nets, "cluster": cl, "config": cfg, "platform": cl["platform"]})
+        cnt = pm.counts()
+        if cnt["nic_leaf"] + cnt["fabric"] <= 400000:
+            v = pm.verify()
+            checks.append({"check": "Port map: every NIC leg mapped once, no port reused, within radix",
+                           "ok": v["ok"], "detail": "%d NIC-leaf + %d fabric links; %d duplicate ports%s" % (
+                               v["nic_rows"], v["fabric_rows"], v["duplicate_ports"],
+                               "; %d shuffles, %d mis-wired" % (v["shuffles"], v["shuffle_errors"])
+                               if v["shuffles"] else "")})
+        else:
+            checks.append({"check": "Port map self-check", "ok": True,
+                           "detail": "skipped in the design run (%d links); the CLI export still writes full maps"
+                                     % (cnt["nic_leaf"] + cnt["fabric"])})
+    checks.append({"check": "Growth phases add up to the full BOM", "ok": not mism,
+                   "detail": "%d phase(s); %s" % (len(growth["phases"]),
+                                                  "mismatch: " + ", ".join(mism) if mism else "every part balances")})
+    sw_totals: "OrderedDict[str, int]" = OrderedDict()
+    for s in all_sw:
+        sw_totals[s["model"]] = sw_totals.get(s["model"], 0) + s["qty"]
+    p = cl["platform"]
+    summary = {
+        "platform": "%s %s" % (p["vendor"], p["name"]),
+        "gpus": cl["gpus"], "nodes": cl["nodes"], "compute_racks": cl["racks"],
+        "network_racks": net_racks, "switch_count": sum(sw_totals.values()), "switches_by_model": sw_totals,
+        "switch_ru": ru,
+        "backend_tiers": nets["backend"]["plane"]["tiers"] if nets["backend"].get("enabled") else 0,
+        "backend_planes": nets["backend"].get("planes", 0),
+        "backend_bandwidth_tbps": nets["backend"].get("bandwidth_tbps", 0),
+        "optics_total": sum(c["total"] for c in bom["consolidated"] if c["section"] == "Optics"),
+        "cables_total": sum(c["total"] for c in bom["consolidated"] if c["section"] == "Cables"),
+        "checks_passed": all(c["ok"] for c in checks),
+    }
+    assumptions = [
+        "Platform values (NIC count/speed/cage, nodes per rack, OOB ports) are typical reference figures "
+        "from the catalog; confirm against the exact server SKU.",
+        "Supermicro port layouts are from the Supermicro switch index; ASIC generation is inferred from "
+        "switching capacity where not stated by Supermicro.",
+        "Switch power is not in the catalog; network racks are sized by max %d switches / %d RU per rack — "
+        "re-check against real power and cooling budgets." % (nr["max_switches_per_rack"], nr["usable_ru"]),
+        ("Back-end fiber lengths come from the modelled hall layout (rack %.1f m wide, %.1f m deep, %.1f m aisles, "
+         "+%.0f m rise/drop, +%.0f m slack, rounded up to standard lengths); front-end, storage and OOB cables still "
+         "need lengths from the floor plan." % tuple(layout["options"][k] for k in (
+             "rack_width_m", "rack_depth_m", "aisle_m", "vertical_m", "slack_m")))
+        if layout and "options" in layout else
+        "Fiber lengths are not computed: every cable line needs a length from the floor plan.",
+        "Spares: %s%% optics, %s%% cables, 1 switch per %s deployed (per model)." % (
+            cfg["spares"]["optics_pct"], cfg["spares"]["cables_pct"], cfg["spares"]["switch_per"]),
+        "Prices are never estimated by the tool; blank prices mean no price list was supplied.",
+        "Scale-up domain (%s) is excluded from the network BOM." % p.get("scale_up", "in-node/in-rack"),
+        "Growth: " + growth["policy"] + " Per-phase spares are computed on each phase's own quantities.",
+    ]
+    summary["phases"] = len(growth["phases"])
+    summary["su_count"] = growth["su"]["num_su"]
+    return {"ok": True, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
+            "config": cfg, "cluster": {k: v for k, v in cl.items() if k != "platform"},
+            "platform": p, "summary": summary, "networks": nets, "bom": bom, "growth": growth, "layout": layout,
+            "checks": checks, "assumptions": assumptions}

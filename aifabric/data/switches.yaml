@@ -1,0 +1,182 @@
+# Supermicro Ethernet switch catalog.
+#
+# Port layouts and form factors come from Supermicro's switch product index
+# (https://www.supermicro.com/en/products/networking/switches, read 2026-12-01).
+# Where Supermicro does not name the ASIC, `asic` is inferred from the
+# switching capacity and marked `asic_inferred: true` — confirm with Supermicro.
+# `power_w` is left null: fill it in from the datasheet before rack/power planning.
+#
+# Old names kept working:
+aliases:
+  SSE-T8264: SSE-T8264S
+  SSE-C4632: SSE-C4632SB
+
+# Port group fields
+#   count     faceplate cages in the group
+#   speed     native port speed, Gb/s
+#   cage      OSFP | OSFP1600 | QSFP112 | QSFP-DD | QSFP28 | SFP28 | RJ45 | CPO
+#   lane_gbps SerDes lane rate behind the cage (100 for TH5, 200 for TH6)
+#   breakout  allowed split factors (2 => 2 x speed/2, 4 => 4 x speed/4 ...)
+#   connector fixed faceplate fiber connector (CPO switches only, e.g. MMC-16)
+#   role      optional: "down" / "up" pins a group to leaf downlinks or uplinks.
+#             Groups without a role are split by the oversubscription ratio.
+
+switches:
+  SSE-T8164:
+    description: "64x 800GbE OSFP, 51.2 Tb/s, 2U, air-cooled"
+    optics: "Pluggable OSFP 800G (2xDR4 -> 2 x MPO-12, or DR8 -> MPO-16; 100G/lane)"
+    asic: "Broadcom Tomahawk 5 (51.2T)"
+    asic_inferred: true
+    generation: TH5
+    capacity_tbps: 51.2
+    ru: 2
+    cooling: air
+    heatsink: finned          # OSFP modules on this faceplate use finned-top (IHS)
+    nos: "Supermicro Enterprise Advanced SONiC"
+    power_w: null
+    roles: [leaf, spine, superspine, fe-leaf, fe-spine, storage-leaf, storage-spine]
+    ports:
+      - {count: 64, speed: 800, cage: OSFP, lane_gbps: 100, breakout: [2, 4, 8]}
+
+  SSE-T8196:
+    description: "64x 400GbE QSFP112 + 32x 800GbE OSFP, 51.2 Tb/s, 3U, air-cooled"
+    optics: "Pluggable QSFP112 400G (MPO-12) down, OSFP 800G up; 100G/lane"
+    asic: "Broadcom Tomahawk 5 (51.2T)"
+    asic_inferred: true
+    generation: TH5
+    capacity_tbps: 51.2
+    ru: 3
+    cooling: air
+    heatsink: finned
+    nos: "Supermicro Enterprise Advanced SONiC"
+    power_w: null
+    roles: [leaf, fe-leaf, storage-leaf]
+    ports:
+      - {count: 64, speed: 400, cage: QSFP112, lane_gbps: 100, breakout: [2, 4], role: down}
+      - {count: 32, speed: 800, cage: OSFP, lane_gbps: 100, breakout: [2], role: up}
+
+  SSE-T8264S:
+    description: "64x 1.6TbE OSFP1600 pluggable, 102.4 Tb/s, 3U, air-cooled"
+    optics: "Pluggable OSFP1600 (1.6T 2xDR4 -> 2 x MPO-12 per port, 200G/lane)"
+    asic: "Broadcom Tomahawk 6 (102.4T)"
+    asic_inferred: true
+    generation: TH6
+    capacity_tbps: 102.4
+    ru: 3
+    cooling: air
+    heatsink: finned
+    nos: "Supermicro Enterprise Advanced SONiC"
+    power_w: null
+    roles: [leaf, spine, superspine, fe-spine, storage-spine]
+    ports:
+      - {count: 64, speed: 1600, cage: OSFP1600, lane_gbps: 200, breakout: [2, 4, 8]}
+
+  SSE-T8264C:
+    description: "64x 1.6TbE co-packaged optics, MMC-16 faceplate, 102.4 Tb/s, 2OU, 100% liquid-cooled"
+    optics: "Co-packaged optics (CPO): MMC-16 fiber connector per 1.6T port (8 x 200G lanes); 200G-lane NICs only; needs external laser source modules"
+    asic: "Broadcom Tomahawk 6 CPO (102.4T)"
+    asic_inferred: true
+    generation: TH6-CPO
+    capacity_tbps: 102.4
+    ru: 2
+    cooling: liquid
+    heatsink: none            # co-packaged optics: no pluggable on the switch side
+    nos: "Supermicro Enterprise Advanced SONiC"
+    power_w: null
+    roles: [leaf, spine, superspine]
+    ports:
+      # MMC-16 per 1.6T port = 8 x 200G optical lanes (per Supermicro). Breakout 2 x 800G / 4 x 400G / 8 x 200G.
+      - {count: 64, speed: 1600, cage: CPO, connector: MMC-16, lane_gbps: 200, breakout: [2, 4, 8]}
+
+  SSE-T8032:
+    description: "32x twin-port OSFP (2x 400GbE each), 1U"
+    asic: "not stated (25.6T class)"
+    asic_inferred: true
+    generation: TH4-class
+    capacity_tbps: 25.6
+    ru: 1
+    cooling: air
+    heatsink: finned
+    nos: "SONiC"
+    power_w: null
+    roles: [fe-leaf, fe-spine, storage-leaf, storage-spine]
+    ports:
+      - {count: 32, speed: 800, cage: OSFP, lane_gbps: 100, breakout: [2]}
+
+  SSE-T7132S:
+    description: "32x 400GbE QSFP-DD, 1U"
+    asic: "not stated (12.8T class)"
+    asic_inferred: true
+    generation: 12.8T-class
+    capacity_tbps: 12.8
+    ru: 1
+    cooling: air
+    heatsink: none
+    nos: "SONiC"
+    power_w: null
+    roles: [fe-leaf, fe-spine, storage-leaf, storage-spine, oob-agg]
+    ports:
+      - {count: 32, speed: 400, cage: QSFP-DD, lane_gbps: 50, breakout: [2, 4]}
+
+  SSE-F3648:
+    description: "48x 10/25GbE SFP28 + 8x 100GbE QSFP28, 1U"
+    asic: "not stated"
+    asic_inferred: true
+    generation: 25G-access
+    capacity_tbps: 2.0
+    ru: 1
+    cooling: air
+    heatsink: none
+    nos: "SONiC"
+    power_w: null
+    roles: [oob-agg, inband-access]
+    ports:
+      - {count: 48, speed: 25, cage: SFP28, lane_gbps: 25, breakout: [], role: down}
+      - {count: 8, speed: 100, cage: QSFP28, lane_gbps: 25, breakout: [4], role: up}
+
+  SSE-G3748:
+    description: "48x 1GbE RJ45 + 6x 25GbE SFP28, 1U (OOB access)"
+    asic: "not stated"
+    asic_inferred: true
+    generation: 1G-access
+    capacity_tbps: 0.4
+    ru: 1
+    cooling: air
+    heatsink: none
+    nos: "SONiC or Supermicro SMIS"
+    power_w: null
+    roles: [oob-leaf]
+    ports:
+      - {count: 48, speed: 1, cage: RJ45, lane_gbps: 1, breakout: [], role: down}
+      - {count: 6, speed: 25, cage: SFP28, lane_gbps: 25, breakout: [], role: up}
+
+  SSE-G3850:
+    description: "48x 1GbE RJ45 + 4x sensor RJ45 + 2x 100GbE QSFP28, 1U (OOB + sensors)"
+    asic: "not stated"
+    asic_inferred: true
+    generation: 1G-access
+    capacity_tbps: 0.3
+    ru: 1
+    cooling: air
+    heatsink: none
+    nos: "Supermicro Enterprise Advanced SONiC"
+    power_w: null
+    roles: [oob-leaf]
+    ports:
+      - {count: 48, speed: 1, cage: RJ45, lane_gbps: 1, breakout: [], role: down}
+      - {count: 2, speed: 100, cage: QSFP28, lane_gbps: 25, breakout: [4], role: up}
+
+  SSE-C4632SB:
+    description: "32x 100GbE QSFP28, 1U (management aggregation / core)"
+    asic: "not stated (3.2T class)"
+    asic_inferred: true
+    generation: 100G-agg
+    capacity_tbps: 3.2
+    ru: 1
+    cooling: air
+    heatsink: none
+    nos: "SONiC"
+    power_w: null
+    roles: [oob-agg, oob-core, inband-agg, inband-core]
+    ports:
+      - {count: 32, speed: 100, cage: QSFP28, lane_gbps: 25, breakout: [4]}

@@ -1,0 +1,11 @@
+# 8,192 x B300 (1,024 HGX nodes) on TH5. ConnectX-8 = 2 x 400G ports per GPU; 4 planes =
+# 2 port groups x each port split 2 x 200G (one NIC port fans out to 2 leaves).
+project: {name: "B300 8K 4-plane"}
+cluster:
+  platform: hgx-b300
+  gpus: 8192
+backend:
+  leaf: SSE-T8164
+  spine: SSE-T8164
+  planes: 4
+  uplink_speed: match     # 800G uplinks broken out to 4 x 200G -> 256-port spine radix

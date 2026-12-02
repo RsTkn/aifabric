@@ -1,0 +1,15 @@
+# 56 Vera Rubin NVL144 racks (4,032 GPUs), 8 planes x 200G on SSE-T8264S.
+# SU = 14 racks; spines for all 4 SUs deployed on day 1, then one SU per expansion.
+project: {name: "Vera Rubin 56 racks phased"}
+cluster:
+  platform: vr-nvl144
+  racks: 56
+backend:
+  leaf: SSE-T8264S
+  spine: SSE-T8264S
+  planes: 8
+growth:
+  phases:
+    - {name: Day-1, sus: 1}
+    - {name: Expansion 1, racks: 14}
+    - {name: Expansion 2, sus: 2}

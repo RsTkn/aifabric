@@ -1,0 +1,294 @@
+// AI Fabric Designer UI — talks to the Python engine via /api/*
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (n) => (typeof n === "number" ? n.toLocaleString() : esc(n));
+
+const BASE = {};   // form values as shipped, restored before a platform's config_defaults are applied
+let CAT = null, LAST = null, activeTab = decodeURIComponent(location.hash.slice(1)) || "Back-end", timer = null;
+
+const ROLE_DEFAULT = {
+  leaf: "", spine: "", superspine: "", "fe-leaf": "SSE-T8196", "fe-spine": "SSE-T8164",
+  "storage-leaf": "SSE-T8196", "storage-spine": "SSE-T8164", "oob-leaf": "SSE-G3748", "oob-agg": "SSE-F3648",
+};
+
+async function init() {
+  CAT = await (await fetch("/api/catalog")).json();
+  const plat = $("#platform");
+  for (const p of CAT.platforms) plat.add(new Option(`${p.vendor} — ${p.name}`, p.key));
+  for (const sel of $$("select[data-role]")) {
+    const role = sel.dataset.role;
+    const r = role === "superspine" ? "spine" : role;
+    if (sel.dataset.blank) sel.add(new Option(sel.dataset.blank, ""));
+    for (const s of CAT.switches.filter((s) => s.roles.includes(r))) {
+      const ports = s.ports.map((p) => `${p.count}x${p.speed >= 1000 ? p.speed / 1000 + "T" : p.speed + "G"}${p.connector ? " " + p.connector : ""}`).join(" + ");
+      const lane = s.ports[0].lane_gbps;
+      sel.add(new Option(`${s.model} — ${s.generation}, ${ports}, ${lane}G lanes${s.cooling === "liquid" ? ", liquid" : ""}`, s.model));
+    }
+    sel.value = sel.dataset.default ?? ROLE_DEFAULT[role] ?? sel.options[0]?.value;
+  }
+  for (const el of $("#cfg").elements) if (el.name) BASE[el.name] = el.type === "checkbox" ? el.checked : el.value;
+  $("#cfg").addEventListener("input", schedule);
+  $("#cfg").addEventListener("change", schedule);
+  $("#dl").addEventListener("click", (e) => e.target.dataset.fmt && download(e.target.dataset.fmt));
+  showPlatform();
+  run();
+}
+
+function flatten(obj, pre = "", out = {}) {
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, pre + k + ".", out);
+    else out[pre + k] = v;
+  }
+  return out;
+}
+
+// apply the platform's reference-design defaults (e.g. Helios: TH5 front-end per SU, tiered OOB, in-band mgmt)
+function applyPlatformDefaults(p) {
+  const form = $("#cfg");
+  const touched = new Set(CAT.platforms.flatMap((x) => Object.keys(flatten(x.config_defaults))));
+  for (const name of touched) {
+    const el = form.elements[name];
+    if (!el || !(name in BASE)) continue;
+    if (el.type === "checkbox") el.checked = BASE[name]; else el.value = BASE[name];
+  }
+  for (const [name, v] of Object.entries(flatten(p.config_defaults))) {
+    const el = form.elements[name];
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+  }
+}
+
+function showPlatform(apply = true) {
+  const p = CAT.platforms.find((x) => x.key === $("#platform").value);
+  if (!p) return;
+  if (apply) applyPlatformDefaults(p);
+  const b = p.backend_nic, f = p.frontend_nic;
+  const lanes = (b.lane_options || [b.lane_gbps]).join("/");
+  const planes = (b.plane_options || [1]).join("/");
+  const d = p.default_backend ? ` Default back-end switch: ${p.default_backend.leaf}.` : "";
+  $("#platinfo").textContent = `${p.gpus_per_node} GPUs/node, ${p.nodes_per_rack} nodes/rack. Back-end ${b.count}x${b.speed}G ${b.cage} (${b.model}), ${lanes}G lanes, plane split ${planes}; front-end ${f.count}x${f.speed}G. ${p.scale_up}.${d}`;
+  showSwitch();
+}
+
+function showSwitch() {
+  const m = $("select[name='backend.leaf']").value;
+  const p = CAT.platforms.find((x) => x.key === $("#platform").value);
+  const model = m || (p && p.default_backend && p.default_backend.leaf) || "SSE-T8164";
+  const s = CAT.switches.find((x) => x.model === model);
+  $("#swinfo").textContent = s ? `${s.model}: ${s.optics || s.description}` : "";
+}
+
+function schedule(e) {
+  if (e && e.target && e.target.id === "platform") showPlatform();
+  if (e && e.target && e.target.name === "backend.leaf") showSwitch();
+  clearTimeout(timer);
+  timer = setTimeout(run, 250);
+}
+
+function setPath(obj, path, val) {
+  const keys = path.split(".");
+  let o = obj;
+  for (const k of keys.slice(0, -1)) o = o[k] ??= {};
+  o[keys.at(-1)] = val;
+}
+
+function config() {
+  const cfg = {};
+  const form = $("#cfg");
+  for (const el of form.elements) {
+    if (!el.name || el.name.startsWith("_")) continue;
+    let v;
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.type === "number") { if (el.value === "") continue; v = Number(el.value); }
+    else {
+      v = el.value;
+      if (v === "" && el.tagName === "SELECT") v = null;
+      else if (el.name === "backend.planes" && v !== "auto") v = Number(v);
+    }
+    setPath(cfg, el.name, v);
+  }
+  const by = form.elements["_sizeby"].value;
+  setPath(cfg, "cluster." + by, Number(form.elements["_size"].value) || 1);
+  const nics = form.elements["_be_nics"].value;
+  if (nics) setPath(cfg, "cluster.overrides", { backend_nic: { count: Number(nics) } });
+  const svc = Number(form.elements["_svc_count"].value) || 0;
+  cfg.frontend.extra_endpoints = svc ? [{ name: "Head / login / service nodes", count: svc, ports: 2,
+    speed: Number(form.elements["_svc_speed"].value) || 200, cage: "QSFP112", lane_gbps: 100 }] : [];
+  return cfg;
+}
+
+async function run() {
+  const res = await fetch("/api/design", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config()) });
+  const d = await res.json();
+  if (!d.ok) {
+    $("#err").hidden = false; $("#err").textContent = d.error || "Design failed";
+    $("#dl").hidden = true; return;
+  }
+  $("#err").hidden = true; $("#dl").hidden = false;
+  LAST = d; render(d);
+}
+
+async function download(fmtName) {
+  const res = await fetch("/api/export/" + fmtName, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config()) });
+  if (!res.ok) return alert("Export failed");
+  const cd = res.headers.get("Content-Disposition") || "";
+  const name = (cd.match(/filename="([^"]+)"/) || [])[1] || (fmtName.startsWith("portmap") ? fmtName + ".csv" : "design." + fmtName);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function table(headers, rows, numeric = []) {
+  return `<table><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows
+    .map((r) => (r.sec ? `<tr class="sec"><td colspan="${headers.length}">${esc(r.sec)}</td></tr>` :
+      `<tr>${r.map((v, i) => `<td class="${numeric.includes(i) ? "n" : ""}">${typeof v === "number" ? fmt(v) : esc(v)}</td>`).join("")}</tr>`))
+    .join("")}</tbody></table>`;
+}
+const notes = (arr, warn = []) => `<ul class="notes">${arr.map((n) => `<li>${esc(n)}</li>`).join("")}${warn.map((n) => `<li class="warn">${esc(n)}</li>`).join("")}</ul>`;
+
+function render(d) {
+  const s = d.summary;
+  const cards = [
+    ["GPUs", s.gpus], ["Nodes / trays", s.nodes], ["Compute racks", s.compute_racks],
+    ["Back-end", `${s.backend_planes}P · ${s.backend_tiers}-tier`], ["Injection Tb/s", s.backend_bandwidth_tbps],
+    ["SUs · phases", `${s.su_count} · ${s.phases}`],
+    ["Switches", s.switch_count], ["Network racks", s.network_racks], ["Optics", s.optics_total], ["Cables", s.cables_total],
+  ];
+  $("#cards").innerHTML = cards.map(([k, v]) => `<div class="card"><div class="v">${fmt(v)}</div><div class="k">${esc(k)}</div></div>`).join("") +
+    `<div class="card ${s.checks_passed ? "ok" : "bad"}"><div class="v">${s.checks_passed ? "PASS" : "FAIL"}</div><div class="k">Validation</div></div>`;
+
+  const panes = {};
+  const n = d.networks;
+  if (n.backend.enabled) {
+    const be = n.backend, pl = be.plane;
+    panes["Back-end"] = table(["Parameter", "Value"], [
+      ["NIC", `${be.nic.model} — ${be.nic.count} x ${be.nic.speed}G per node`],
+      ["Plane design", be.plane_desc],
+      ["Scalable unit (SU)", `${be.su_nodes} nodes = ${be.su_racks} racks = ${be.su_gpus} GPUs`],
+      ["Endpoint speed / rails per plane", `${be.endpoint_speed}G / ${be.rails_per_plane}`],
+      ["Uplinks", be.uplinks], ["Max GPUs at 2 tiers (this option)", be.max_gpus_2tier],
+      ["Endpoints", `${fmt(be.endpoints_total)} total, ${fmt(be.endpoints_per_plane)} per plane`],
+      ["Tiers", pl.tiers], ["Leaf (per plane)", `${pl.leaf_model} x ${pl.leaves}`],
+      ["Spine (per plane)", pl.spines ? `${pl.spine_model} x ${pl.spines}` : "—"],
+      ["Super-spine (per plane)", pl.superspines ? `${pl.superspine_model} x ${pl.superspines}` : "—"],
+      ["Scalable unit", `${pl.su_nodes} nodes · ${pl.num_su} SU · ${pl.rails_per_leaf} rail(s)/leaf`],
+      ["Leaf uplinks", pl.up_per_leaf ? `${pl.up_per_leaf} x ${pl.up_speed}G` : "—"],
+      ["Links per leaf–spine pair", pl.links_per_leaf_spine || "—"],
+      ["Achieved oversubscription", pl.tiers > 1 ? `${pl.achieved_oversub}:1` : "n/a"],
+      ["Leaf downlink ports used", `${pl.leaf_down_ports_used_max} / ${pl.leaf_down_ports}`],
+      ["Spine ports used", pl.spines ? `${pl.spine_ports_used} / ${pl.spine_ports}` : "—"],
+    ]) + notes(be.notes);
+  }
+  if (n.backend.enabled) {
+    const be = n.backend;
+    panes["Plane options"] = `<p class="hint">Every plane split this NIC and switch support, sized and ranked (fewest tiers, then switches, then optics). Pick one with Planes / Plane mode / Uplink speed.</p>` +
+      table(["Option", "SU racks", "Tiers", "Leaves", "Spines", "Super-spines", "Switches", "Optics", "Max GPUs @2-tier", "Compatible", "Chosen"],
+        be.options.map((o) => o.error ? [o.label, "", "—", "", "", "", "", "", "", "n/a: " + o.error, ""] :
+          [o.label, o.su_racks, o.tiers, o.leaves, o.spines, o.superspines, o.switches, o.optics, o.max_gpus_2tier,
+           o.compatible ? "yes" : "no — " + (o.issues[0] || ""), o.selected ? "✔" : ""]), [1, 2, 3, 4, 5, 6, 7, 8]);
+    panes["Switch options"] = `<p class="hint">Best plane option for each Supermicro back-end switch (leaf = spine). Pluggable switches use MPO-12 / MPO-16 optics; SSE-T8264C uses co-packaged optics with MMC-16 faceplate connectors and 200G lanes (200G-lane NICs only).</p>` +
+      table(["Switch", "Gen", "Optics / connector", "Best option", "Tiers", "Switches", "RU", "Optics", "Compatible", ""],
+        be.switch_options.map((o) => o.error ? [o.model, o.generation, o.optics_desc, "n/a: " + o.error, "", "", "", "", "", ""] :
+          [o.model, o.generation, o.optics_desc, o.label, o.tiers, o.switches, o.rack_units, o.optics,
+           o.compatible ? "yes" : "no — " + o.issue, o.selected ? "in use" : "USE:" + o.model]), [4, 5, 6, 7]);
+  }
+  for (const [key, title] of [["frontend", "Front-end"], ["storage", "Storage"]]) {
+    const x = n[key];
+    if (!x.enabled) continue;
+    if (x.mode === "converged") { panes[title] = notes(x.notes); continue; }
+    panes[title] = table(["Endpoint class", "Count", "Ports", "Speed (G)", "NIC"], x.classes.map((c) => [c.name, c.count, c.ports, c.speed, c.model]), [1, 2, 3]) +
+      "<h3>Switching</h3>" + table(["Parameter", "Value"], [
+        ["Leaves", `${x.leaf_model} x ${x.leaves} (+${x.border_leaves} border${x.service_leaves ? `, +${x.service_leaves} service` : ""})`],
+        ["Spines", x.spines ? `${x.spine_model} x ${x.spines}` : "collapsed pair"],
+        ["Super-spines", x.superspines ? `${x.spine_model} x ${x.superspines}` : "—"],
+        ["Leaf uplinks", `${x.up_per_leaf} x ${x.up_speed}G`], ["Achieved oversubscription", `${x.achieved_oversub}:1`],
+      ]) + notes(x.notes);
+  }
+  const swTable = (x) => table(["Role", "Model", "Qty"], x.switches.map((s) => [s.role, s.model, s.qty]), [2]);
+  if (n.oob.enabled) {
+    const o = n.oob;
+    panes["OOB"] = table(["Parameter", "Value"], [["Management ports", `${o.ports} (compute racks ${o.compute_ports}, network racks / infra ${o.infra_ports})`],
+      ...(o.scheme === "tiered" ? [["Compute-rack access", `${o.compute_access} x ${o.compute_access_model}`], ["Network racks", o.network_racks]] : []),
+      ["Console servers", o.console_servers]]) + "<h3>Switches</h3>" + swTable(o) + notes(o.notes);
+  }
+  if (n.inband && n.inband.enabled) {
+    const x = n.inband;
+    panes["In-band"] = table(["Parameter", "Value"], [["In-band ports", x.ports], ["Access", `${x.access} x ${x.access_model}`],
+      ["Aggregation", `${x.aggs} x ${x.agg_model}`], ["Core", `${x.cores} x ${x.core_model}`]]) + notes(x.notes);
+  }
+  const rows = [];
+  let sec = null;
+  for (const c of d.bom.consolidated) {
+    if (c.section !== sec) { sec = c.section; rows.push({ sec }); }
+    rows.push([c.part, c.description, c.qty, c.spares, c.total, c.unit_price ?? "", c.ext_price ?? "", c.networks, c.scope || ""]);
+  }
+  panes["BOM"] = table(["Part", "Description", "Qty", "Spares", "Total", "Unit $", "Ext $", "Networks", "Scope"], rows, [2, 3, 4, 5, 6]) +
+    (d.bom.unpriced_lines ? `<p class="hint">${d.bom.unpriced_lines} line(s) unpriced — the CLI takes a price list with --prices.</p>` : "");
+  if (d.growth) {
+    const g = d.growth, geo = g.su;
+    const blk = (items) => table(["Section", "Part", "Qty", "Spares", "Total"],
+      items.map((i) => [i.section, i.part, i.qty, i.spares, i.total]), [2, 3, 4]);
+    panes["Growth"] = `<p class="hint">SU = ${geo.su_nodes} nodes = ${geo.su_racks} racks = ${geo.su_gpus} GPUs; ${geo.num_su} SU(s) in the target. ${esc(g.policy)}</p>` +
+      table(["Phase", "SUs added", "Racks total", "GPUs total", "Switches added", "Optics added", "Cables added"],
+        g.phases.map((p) => [p.name + (p.note ? ` (${p.note})` : ""), p.sus_added, p.racks_cum, p.gpus_cum,
+          `${p.switch_count_added} — ${Object.entries(p.switches_added).map(([k, v]) => `${k} x${v}`).join(", ")}`,
+          p.optics_added, p.cables_added]), [1, 2, 3, 5, 6]) +
+      "<h3>One scalable unit</h3>" + blk(g.su_bom) +
+      "<h3>Core (day 1)</h3>" + blk(g.core_bom) +
+      "<h3>Common (day 1)</h3>" + blk(g.common_bom);
+  }
+  if (d.portmap) {
+    const pm = d.portmap;
+    const pick = (cols, names) => names.map((n) => cols.indexOf(n));
+    const nicIdx = pick(pm.nic_cols, ["cable_id", "plane", "rack", "node", "gpu", "nic", "nic_port", "nic_leg", "rail", "shuffle", "shuffle_in", "shuffle_out", "leaf", "leaf_port", "leaf_conn", "nic_optic", "leaf_optic", "cable", "len_nic_std_m", "len_leaf_std_m"]);
+    const fabIdx = pick(pm.fabric_cols, ["cable_id", "plane", "tier", "a_device", "a_port", "b_device", "b_port", "a_optic", "b_optic", "cable", "length_std_m"]);
+    panes["Port map"] = `<p class="hint">Back-end cabling for SU 1 (first ${pm.nic.length} rows shown). Full maps: ${pm.counts.nic_leaf.toLocaleString()} NIC-leaf links and ${pm.counts.fabric.toLocaleString()} fabric links.</p>
+      <div class="dl"><button type="button" data-pm="portmap-nic">Download NIC-leaf CSV</button><button type="button" data-pm="portmap-fabric">Download leaf-spine CSV</button></div>` +
+      "<h3>NIC → leaf</h3>" + table(["Cable", "Plane", "Rack", "Node", "GPU", "NIC", "Port", "Leg", "Rail", "Shuffle", "In", "Out", "Leaf", "Leaf port", "Conn", "NIC optic", "Leaf optic", "Fiber", "Len NIC (m)", "Len leaf (m)"], pm.nic.map((r) => nicIdx.map((i) => r[i]))) +
+      (pm.fabric.length ? "<h3>Leaf → spine</h3>" + table(["Cable", "Plane", "Tier", "From", "Port", "To", "Port", "Optic A", "Optic B", "Fiber", "Length (m)"], pm.fabric.map((r) => fabIdx.map((i) => r[i]))) : "");
+  }
+  if (d.layout && d.layout.options) {
+    const lo = d.layout;
+    const kinds = Object.keys(lo.cable_lengths);
+    const bins = [...new Set(kinds.flatMap((k) => Object.keys(lo.cable_lengths[k])))].sort((a, b) => a - b);
+    const kindName = { nic: "NIC → shuffle/leaf", sw: "Shuffle → leaf", "leaf-spine": "Leaf → spine", "spine-superspine": "Spine → super-spine" };
+    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${lo.compute_racks} compute racks, ${lo.patch_racks} shuffle/patch racks, ${lo.leaf_racks} leaf racks, ${lo.core_racks} core racks. Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
+      `<div class="svg">${d.svgs.floorplan || ""}</div>` +
+      "<h3>Back-end cable lengths</h3>" + table(["Length (m)", ...kinds.map((k) => kindName[k] || k)],
+        bins.map((b) => [b + " m", ...kinds.map((k) => lo.cable_lengths[k][b] || 0)]), kinds.map((_, i) => i + 1)) +
+      "<h3>Rows</h3>" + table(["Row", "Kind", "SU", "Compute racks", "Network racks"],
+        lo.rows.map((r) => [r.row, r.kind, r.su || "", r.compute_racks, r.network_racks]), [3, 4]) +
+      "<h3>Network rack elevations</h3>" + table(["Rack", "Kind", "Row", "U", "Device", "Model"],
+        lo.racks.flatMap((rk) => rk.devices.map((dv) => [rk.rack, rk.kind, rk.row, dv.u, dv.name, dv.model])).slice(0, 400));
+  }
+  panes["Cabling"] = table(["Network", "Tier", "A end", "B end", "Speed", "Media", "Links"],
+    Object.values(n).flatMap((x) => (x.links || []).map((l) => [l.network, l.tier + (l.note ? ` (${l.note})` : ""),
+      `${l.a.model} [${l.a.cage}]`, `${l.b.model} [${l.b.cage}]`, `${l.speed}G`, l.media.toUpperCase(), l.links * l.multiplier])), [6]);
+  panes["Topology"] = `<div class="svg">${Object.entries(d.svgs).filter(([k]) => k !== "floorplan").map(([, v]) => v).join("")}</div>`;
+  panes["Validation"] = table(["Check", "Result", "Detail"], d.checks.map((c) => [c.check, c.ok ? "PASS" : "FAIL", c.detail])) +
+    "<h3>Assumptions</h3>" + notes(d.assumptions, d.bom.warnings);
+
+  const names = Object.keys(panes);
+  if (!names.includes(activeTab)) activeTab = names[0];
+  $("#tabs").innerHTML = names.map((t) => `<button type="button" class="${t === activeTab ? "on" : ""}">${esc(t)}</button>`).join("");
+  $("#panes").innerHTML = `<div class="pane">${panes[activeTab]}</div>`;
+  $$("#tabs button").forEach((b) => (b.onclick = () => { activeTab = b.textContent; render(LAST); }));
+  $$("#panes button[data-pm]").forEach((b) => (b.onclick = () => download(b.dataset.pm)));
+  $$("#panes td").forEach((td) => {
+    const t = td.textContent;
+    if (t === "PASS" || t === "yes") td.className = "pass";
+    if (t === "FAIL" || t.startsWith("no — ")) td.className = "fail";
+    if (t.startsWith("USE:")) {
+      const model = t.slice(4);
+      td.innerHTML = `<button type="button">Use ${esc(model)}</button>`;
+      td.firstChild.onclick = () => {
+        for (const nm of ["backend.leaf", "backend.spine"]) $(`select[name='${nm}']`).value = model;
+        $("select[name='backend.superspine']").value = "";
+        showSwitch(); run();
+      };
+    }
+  });
+}
+
+init();

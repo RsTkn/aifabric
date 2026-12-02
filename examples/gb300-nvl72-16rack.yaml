@@ -1,0 +1,14 @@
+# 16 x GB300 NVL72 racks (1,152 GPUs). ConnectX-8 800G runs 8 x 100G lanes -> TH5 (SSE-T8164).
+project: {name: "GB300 NVL72 16 racks"}
+cluster:
+  platform: gb300-nvl72
+  racks: 16
+backend:
+  leaf: SSE-T8164
+  spine: SSE-T8164
+  planes: auto            # engine compares 1/2/4-plane options and picks the best
+storage:
+  mode: dedicated
+  nodes: 24
+  ports_per_node: 2
+  speed: 400

@@ -1,0 +1,196 @@
+# GPU platform catalog.
+#
+# A "node" is the unit that owns scale-out NICs: an 8-GPU HGX/OAM server, or a
+# compute tray in a rack-scale system (GB200/GB300 NVL72, AMD Helios).
+# Values are typical reference configurations — every field can be overridden
+# in the design input (cluster.overrides). Verify against the exact server SKU.
+#
+# backend_nic / frontend_nic
+#   count          ports per node
+#   speed          Gb/s per port
+#   cage           NIC-side cage (OSFP NICs take flat-top / RHS modules)
+#   lane_gbps      NIC SerDes lane rate (default)
+#   lane_options   lane rates the NIC can run; the engine picks the one matching the leaf
+#   count          back-end NIC *ports* per node (ConnectX-8/9: 2 ports per GPU)
+#   ports_per_cage ports sharing one transceiver cage (CX-8: 2 x 400G on one 800G OSFP; CX-9: 2 x 800G on 1.6T)
+#   nic_groups     optional: NICs per node always split into this many plane groups (Helios: 2)
+#   plane_options  allowed plane counts for this platform (1 = single plane; 4 = 800G -> 4 x 200G planes).
+#                  Every GPU has 2 port groups; each NIC port fans out to at most 4 planes (4 planes -> 2 per
+#                  port, 8 planes -> 4 per port). Designs with any other plane count are rejected. B300 and GB300: 2/4,
+#                  Vera Rubin NVL144 and Helios: 2/4/8.
+#   model          typical NIC (informational)
+# default_backend  leaf/spine used when the design input does not name them
+# oob_ports_per_node  1G RJ45 management ports per node (BMC, DPU OOB ...)
+# oob_ports_per_rack  extra 1G ports per compute rack (PDUs, power shelves, CDU, NVLink/UALink trays ...)
+
+platforms:
+  hgx-h100:
+    vendor: NVIDIA
+    name: "HGX H100 8-GPU"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: OSFP, lane_gbps: 100, model: "ConnectX-7 400G (OSFP)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 B3220 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 2
+    scale_up: "NVLink 4 inside the 8-GPU baseboard (not in network BOM)"
+
+  hgx-h200:
+    vendor: NVIDIA
+    name: "HGX H200 8-GPU"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: OSFP, lane_gbps: 100, model: "ConnectX-7 400G (OSFP)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 B3220 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 2
+    scale_up: "NVLink 4 inside the 8-GPU baseboard (not in network BOM)"
+
+  hgx-b200:
+    vendor: NVIDIA
+    name: "HGX B200 8-GPU"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: OSFP, lane_gbps: 100, model: "ConnectX-7 400G (OSFP)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 B3220 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 2
+    scale_up: "NVLink 5 inside the 8-GPU baseboard (not in network BOM)"
+
+  hgx-b300:
+    vendor: NVIDIA
+    name: "HGX B300 8-GPU"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 16, speed: 400, ports_per_cage: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
+    default_backend: {leaf: SSE-T8164, spine: SSE-T8164}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 B3220 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 2
+    scale_up: "NVLink 5 inside the 8-GPU baseboard (not in network BOM)"
+
+  gb200-nvl72:
+    vendor: NVIDIA
+    name: "GB200 NVL72 (per compute tray)"
+    gpus_per_node: 4
+    nodes_per_rack: 18
+    rack_scale: true
+    node_term: compute tray        # what one node is called in diagrams and port maps
+    backend_nic: {count: 4, speed: 400, cage: OSFP, lane_gbps: 100, model: "ConnectX-7 400G (OSFP)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 20
+    scale_up: "NVLink 5 across 9 NVLink switch trays in-rack (not in network BOM)"
+
+  gb300-nvl72:
+    vendor: NVIDIA
+    name: "GB300 NVL72 (per compute tray)"
+    gpus_per_node: 4
+    nodes_per_rack: 18
+    rack_scale: true
+    node_term: compute tray        # what one node is called in diagrams and port maps
+    backend_nic: {count: 8, speed: 400, ports_per_cage: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
+    default_backend: {leaf: SSE-T8164, spine: SSE-T8164}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 2x200G"}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 20
+    scale_up: "NVLink 5 across 9 NVLink switch trays in-rack (not in network BOM)"
+
+  hgx-rubin:
+    vendor: NVIDIA
+    name: "HGX Rubin NVL8 8-GPU"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 16, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
+    default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 2
+    scale_up: "NVLink 6 inside the 8-GPU baseboard (not in network BOM)"
+
+  vr-nvl144:
+    vendor: NVIDIA
+    name: "Vera Rubin NVL144 (per compute tray)"
+    gpus_per_node: 4            # Rubin packages per tray (2 dies each -> NVL144 = 72 packages)
+    nodes_per_rack: 18
+    rack_scale: true
+    node_term: compute tray        # what one node is called in diagrams and port maps
+    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
+    default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
+    oob_ports_per_node: 2
+    oob_ports_per_rack: 20
+    scale_up: "NVLink 6 across in-rack NVLink switch trays (not in network BOM)"
+
+  mi300x:
+    vendor: AMD
+    name: "Instinct MI300X 8-GPU (OAM)"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: QSFP112, lane_gbps: 100, model: "Pollara 400 / Thor2 400G (QSFP112)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "2x200G front-end NIC"}
+    oob_ports_per_node: 1
+    oob_ports_per_rack: 2
+    scale_up: "Infinity Fabric inside the 8-GPU baseboard (not in network BOM)"
+
+  mi325x:
+    vendor: AMD
+    name: "Instinct MI325X 8-GPU (OAM)"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: QSFP112, lane_gbps: 100, model: "Pollara 400 / Thor2 400G (QSFP112)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "2x200G front-end NIC"}
+    oob_ports_per_node: 1
+    oob_ports_per_rack: 2
+    scale_up: "Infinity Fabric inside the 8-GPU baseboard (not in network BOM)"
+
+  mi355x:
+    vendor: AMD
+    name: "Instinct MI355X 8-GPU (OAM)"
+    gpus_per_node: 8
+    nodes_per_rack: 4
+    rack_scale: false
+    backend_nic: {count: 8, speed: 400, cage: QSFP112, lane_gbps: 100, model: "Pensando Pollara 400 (QSFP112)"}
+    frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "2x200G front-end NIC"}
+    oob_ports_per_node: 1
+    oob_ports_per_rack: 2
+    scale_up: "Infinity Fabric inside the 8-GPU baseboard (not in network BOM)"
+
+  mi450-helios:
+    vendor: AMD
+    name: "Helios MI450/MI455X rack (per compute tray)"
+    gpus_per_node: 4
+    nodes_per_rack: 18
+    rack_scale: true
+    node_term: compute tray        # what one node is called in diagrams and port maps
+    # Vulcano is a 200G-lane NIC (4 x 200G at 800G): pairs only with TH6 SSE-T8264S / SSE-T8264C.
+    # 2 Vulcano per GPU (8 per tray), 2 per 1.6T OSFP cage, always in 2 plane groups. cage_map paired (Supermicro
+    # Helios deck): GPU g owns the adjacent NICs 2g-1 / 2g, and each NIC goes to the adjacent cage, so GPU1+GPU2 share
+    # OSFP1 and OSFP2, GPU3+GPU4 share OSFP3 and OSFP4 — a GPU's 2 NICs are in 2 cages (fault tolerance). Each cage
+    # serves one plane group: OSFP1 + OSFP3 -> planes 1-2, OSFP2 + OSFP4 -> planes 3-4 (4 planes) ->
+    # identical scale-out shape to Vera Rubin ConnectX-9:
+    #   2 planes = 2 groups x 800G, 4 = 2 x 2x400G, 8 = 2 x 4x200G  (SU 3 / 7 / 14 racks on TH6)
+    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], plane_options: [2, 4, 8], nic_groups: 2, cage_map: paired, model: "Pensando Vulcano 800G x2 (2 x 800G on one 1.6T OSFP)"}
+    default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
+    # Salina DPU per tray: 2 x 400G (OSFP112) north/south — port 1 storage, port 2 management / control / in-band IO
+    frontend_nic: {count: 2, speed: 400, cage: OSFP, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (OSFP112)"}
+    oob_ports_per_node: 1
+    oob_ports_per_rack: 0           # rack-integrated OOB switch serves the 18 tray BMCs (18 x 1G)
+    inband_nic: {count: 1, speed: 10, model: "Tray in-band management 10G"}
+    # Supermicro Helios reference architecture (140-rack, 4-plane, SSE-T8264S): applied before the user's input
+    config_defaults:
+      backend: {shuffle_form: trunk}
+      frontend: {leaf: SSE-T8164, spine: SSE-T8164, leaf_scope: su, service_leaves: dedicated,
+                 edge_routers: 2, edge_links_per_border: 1}
+      oob: {scheme: tiered}
+      inband: {enabled: true}
+      network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}
+      layout: {usable_ru: 48}
+    scale_up: "UALink across in-rack switch trays (closed domain, not in network BOM)"

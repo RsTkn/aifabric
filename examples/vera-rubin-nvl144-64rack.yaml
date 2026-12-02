@@ -1,0 +1,9 @@
+# 64 x Vera Rubin NVL144 racks; ConnectX-9 1.6T (200G lanes) on TH6 pluggable SSE-T8264S (MPO-12 2xDR4).
+project: {name: "Vera Rubin NVL144 64 racks"}
+cluster:
+  platform: vr-nvl144
+  racks: 64
+backend:
+  leaf: SSE-T8264S
+  spine: SSE-T8264S
+  planes: auto

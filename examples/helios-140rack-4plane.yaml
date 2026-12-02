@@ -1,0 +1,32 @@
+# 140 x AMD Helios racks (MI455X, 18 trays x 4 GPUs = 72 GPUs/rack, 10,080 GPUs)
+# Supermicro Helios reference architecture: 2-tier, 4 planes, SSE-T8264S leaf/spine, 20 rail pods of 7 racks.
+#   Back-end : 2 Vulcano 800G per GPU, 2 per 1.6T OSFP cage; each 800G NIC port split 2 x 400G -> 4 planes.
+#              Leaf: 32 x 1.6T down as 4 x 400G (126 used), 32 x 1.6T up as 2 x 800G -> 1 x 800G to each of
+#              64 spines per plane. 4 leaves per plane per rail pod -> 320 leaves + 256 spines.
+#              2x2 shuffler trunk cables, 4 per tray (10,080).
+#   Front-end: Salina DPU 2 x 400G per tray (storage + management); 4 SSE-T8164 N/S leaves per rail pod (63 x 400G
+#              down, 64 x 400G up), 64 SSE-T8164 spines, border / storage / control leaf pairs, 2 edge routers.
+#   OOB      : rack-integrated access per Helios rack -> SSE-F3648 pairs; SSE-G3850 per network rack ->
+#              SSE-C4632SB pairs; SSE-C4632SB core pair.
+#   In-band  : 10G per tray -> SSE-F3648 access -> SSE-C4632SB aggregation pairs -> SSE-C4632SB core pair.
+# The Helios platform applies these choices by default (platforms.yaml config_defaults); they are spelled out
+# here so the design reads on its own.
+project: {name: "Helios 140 racks 4 planes (Supermicro reference)"}
+cluster: {platform: mi450-helios, racks: 140}
+backend:
+  planes: 4
+  leaf: SSE-T8264S
+  spine: SSE-T8264S
+  uplink_speed: 800
+  shuffle_form: trunk
+frontend:
+  leaf: SSE-T8164
+  spine: SSE-T8164
+  leaf_scope: su
+  service_leaves: dedicated
+  border_leaves: 2
+  edge_routers: 2
+oob: {scheme: tiered}
+inband: {enabled: true}
+network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}
+layout: {usable_ru: 48}

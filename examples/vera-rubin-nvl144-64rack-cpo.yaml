@@ -1,0 +1,10 @@
+# 64 x Vera Rubin NVL144 racks on TH6 co-packaged optics (SSE-T8264C: 64 x 1.6T, MMC-16, 200G lanes).
+# SSE-T8264C only pairs with 200G-lane NICs (ConnectX-9); compare with SSE-T8264S (pluggable, MPO-12).
+project: {name: "Vera Rubin NVL144 64 racks CPO"}
+cluster:
+  platform: vr-nvl144
+  racks: 64
+backend:
+  leaf: SSE-T8264C
+  spine: SSE-T8264C
+  planes: auto

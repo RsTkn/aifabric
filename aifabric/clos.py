@@ -1,0 +1,452 @@
+"""Generic Clos sizing: leaf plans, rail-optimized leaf/spine, 3-tier pods, multiplane.
+
+Everything here is pure arithmetic over the catalog objects — no I/O. Each
+sizing function returns a plain dict so the result can go straight to JSON.
+
+Plane modes (back-end)
+  nic   NICs of a node are distributed across planes (NICs/node must divide by planes).
+  port  every NIC port is broken out across planes (e.g. 800G -> 4 x 200G, one leg per
+        plane). Each plane sees every NIC at port_speed / planes — the multiplane design
+        used by ConnectX-8 / ConnectX-9 / Vulcano class NICs to keep large clusters at 2 tiers.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional
+
+from .catalog import Switch, PortGroup
+
+
+class DesignError(ValueError):
+    pass
+
+
+def ceil_div(a: float, b: float) -> int:
+    return int(math.ceil(a / float(b) - 1e-9))
+
+
+# ---------------------------------------------------------------------------
+# Link-group / endpoint descriptors
+# ---------------------------------------------------------------------------
+
+def nic_end(nic: Dict[str, Any], label: str, split: int = 1) -> Dict[str, Any]:
+    """NIC side of a link. With ports_per_cage > 1 (dual-port NICs on one cage) the transceiver is sized
+    for the whole cage: port_speed = cage speed, split = ports x legs per port."""
+    ppc = int(nic.get("ports_per_cage", 1))
+    return {"kind": "nic", "model": nic.get("model", label), "label": label,
+            "cage": nic["cage"], "lane_gbps": int(nic.get("lane_gbps", 100)),
+            "port_speed": int(nic["speed"]) * ppc, "split": split * ppc, "heatsink": "flat",
+            "cooling": "n/a", "connector": None}
+
+
+def switch_end(sw: Switch, group: PortGroup, link_speed: int, role: str) -> Dict[str, Any]:
+    split = group.split_factor(link_speed)
+    if not split:
+        raise DesignError(f"{sw.model} {group.cage} {group.speed}G ports cannot run {link_speed}G links "
+                          f"(supported breakouts: {group.breakout or 'none'})")
+    heat = "flat" if sw.cooling == "liquid" else sw.heatsink
+    return {"kind": "switch", "model": sw.model, "label": role, "cage": group.cage,
+            "lane_gbps": group.lane_gbps, "port_speed": group.speed, "split": split,
+            "heatsink": heat, "cooling": sw.cooling, "connector": group.connector}
+
+
+def link_group(network: str, tier: str, count: int, speed: int, a: Dict[str, Any],
+               b: Dict[str, Any], media: str, a_ports: int, b_ports: int,
+               multiplier: int = 1, note: str = "", a_total: Optional[int] = None,
+               b_total: Optional[int] = None) -> Dict[str, Any]:
+    """`count` links per plane; a_ports/b_ports = faceplate cages consumed per plane.
+    a_total/b_total override ports x multiplier (used when one NIC port spans several planes)."""
+    return {"network": network, "tier": tier, "links": count, "speed": speed, "a": a, "b": b,
+            "media": media, "a_ports": a_ports, "b_ports": b_ports, "multiplier": multiplier,
+            "note": note,
+            "a_total": a_total if a_total is not None else a_ports * multiplier,
+            "b_total": b_total if b_total is not None else b_ports * multiplier}
+
+
+# ---------------------------------------------------------------------------
+# Leaf plan
+# ---------------------------------------------------------------------------
+
+def leaf_plan(sw: Switch, endpoint_speed: int, oversub: float, up_speed: Optional[int] = None) -> Dict[str, Any]:
+    """Split a switch into downlinks (to endpoints) and uplinks (to spines).
+    up_speed=None keeps uplinks at the native port speed; a lower value breaks them out
+    (more, slower uplinks -> larger spine radix)."""
+    if oversub <= 0:
+        raise DesignError("oversubscription must be > 0")
+    dg, ug = sw.group("down"), sw.group("up")
+    if dg and ug:
+        f = dg.split_factor(endpoint_speed)
+        if not f:
+            raise DesignError(f"{sw.model} downlink ports ({dg.count}x{dg.speed}G {dg.cage}) "
+                              f"cannot serve {endpoint_speed}G endpoints")
+        d = dg.count
+        u = min(ug.count, ceil_div(d * dg.speed / oversub, ug.speed))
+    else:
+        dg = ug = sw.uniform
+        f = dg.split_factor(endpoint_speed)
+        if not f:
+            raise DesignError(f"{sw.model} ({dg.count}x{dg.speed}G) cannot serve {endpoint_speed}G endpoints "
+                              f"(breakouts: {dg.breakout})")
+        d = int(math.floor(dg.count * oversub / (oversub + 1.0)))
+        u = dg.count - d
+    us = int(up_speed or ug.speed)
+    fu = ug.split_factor(us)
+    if not fu:
+        raise DesignError(f"{sw.model} uplinks ({ug.speed}G) cannot run at {us}G")
+    return {"down_group": dg, "up_group": ug, "down_ports": d, "split": f,
+            "down_links_max": d * f, "up_ports": u, "up_links": u * fu, "up_split": fu,
+            "up_speed": us}
+
+
+def eff_ports(sw: Switch, speed: int) -> int:
+    """Links of `speed` the whole switch can terminate (all non-uplink-pinned groups)."""
+    total = 0
+    for g in sw.ports:
+        f = g.split_factor(speed)
+        if f and g.role != "up":
+            total += g.count * f
+    return total
+
+
+def spine_group(sw: Switch, speed: int) -> PortGroup:
+    for g in sw.ports:
+        if g.role != "down" and g.split_factor(speed):
+            return g
+    raise DesignError(f"{sw.model} cannot terminate {speed}G uplinks")
+
+
+def stripe_spines(n_uplinks_total: int, up_per_leaf: int, spine_eff: int, minimum: int = 2) -> Optional[int]:
+    """Smallest spine count S with S | up_per_leaf and capacity for all uplinks."""
+    s = max(ceil_div(n_uplinks_total, spine_eff), 1)
+    if up_per_leaf >= minimum:
+        s = max(s, minimum)
+    while s <= up_per_leaf:
+        if up_per_leaf % s == 0:
+            return s
+        s += 1
+    return None
+
+
+def plane_capacity(leaf: Switch, spine: Switch, superspine: Switch, speed: int, oversub: float,
+                   up_speed: Optional[int]) -> Dict[str, int]:
+    """Max endpoints one plane can hold at 1, 2 and 3 tiers for this switch/speed choice."""
+    lp = leaf_plan(leaf, speed, oversub, up_speed)
+    sg = spine_group(spine, lp["up_speed"])
+    k_sp = sg.count * sg.split_factor(lp["up_speed"])
+    ssg = spine_group(superspine, lp["up_speed"])
+    k_ss = ssg.count * ssg.split_factor(lp["up_speed"])
+    t2 = lp["down_links_max"] * k_sp if lp["up_links"] >= 1 else 0
+    t3 = lp["down_links_max"] * (k_sp // 2) * k_ss
+    return {"t1": eff_ports(leaf, speed), "t2": t2, "t3": t3}
+
+
+def su_nodes_for(dmax: int, npr: int, su_cfg: Dict[str, Any]) -> int:
+    """Scalable-unit size in nodes: leaf downlinks, rounded down to whole racks when aligned."""
+    rps = su_cfg.get("racks_per_su")
+    if rps:
+        n = int(rps) * npr
+        if n > dmax:
+            raise DesignError("SU of %d racks = %d nodes exceeds %d leaf downlinks" % (int(rps), n, dmax))
+        return n
+    if su_cfg.get("align", "rack") == "rack" and 0 < npr <= dmax:
+        return (dmax // npr) * npr
+    return dmax
+
+
+# ---------------------------------------------------------------------------
+# Back-end (scale-out) fabric — rail optimized, one plane
+# ---------------------------------------------------------------------------
+
+def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any], nic_ports_total: int,
+                       leaf: Switch, spine: Switch, superspine: Switch, oversub: float,
+                       rail_optimized: bool, nic_media: str, fabric_media: str,
+                       planes: int, up_speed: Optional[int] = None, nodes_per_rack: int = 0,
+                       su_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Size one plane: `nodes` x `rails` endpoints at `speed`.
+    nic_e is the NIC end (its split = legs per NIC port); nic_ports_total = NIC optics overall."""
+    E = nodes * rails
+    notes: List[str] = []
+    links: List[Dict[str, Any]] = []
+
+    # ---- single switch -----------------------------------------------------
+    if E <= eff_ports(leaf, speed):
+        g = leaf.group("down") or leaf.uniform
+        f = g.split_factor(speed)
+        sw_e = switch_end(leaf, g, speed, "leaf")
+        links.append(link_group("backend", "nic-leaf", E, speed, nic_e, sw_e, nic_media,
+                                a_ports=E, b_ports=ceil_div(E, f), multiplier=planes,
+                                a_total=nic_ports_total))
+        notes.append(f"All {E} endpoints of the plane fit on one {leaf.model}: single-switch plane, no spine.")
+        return {"tiers": 1, "endpoints": E, "leaves": 1, "spines": 0, "superspines": 0, "pods": 0,
+                "leaf_model": leaf.model, "spine_model": None, "superspine_model": None,
+                "rails_per_leaf": rails, "su_nodes": nodes, "num_su": 1,
+                "leaf_down_links": [E], "up_per_leaf": 0, "up_speed": 0,
+                "links_per_leaf_spine": 0, "achieved_oversub": 0.0,
+                "leaf_down_ports_used_max": ceil_div(E, f), "leaf_down_ports": g.count,
+                "spine_ports_used": 0, "spine_ports": 0,
+                "links": links, "notes": notes}
+
+    lp = leaf_plan(leaf, speed, oversub, up_speed)
+    dmax, f, u, up_speed = lp["down_links_max"], lp["split"], lp["up_links"], lp["up_speed"]
+
+    # ---- leaf layout -----------------------------------------------------------
+    if rail_optimized:
+        if nodes < dmax:
+            rpl = 1
+            for cand in range(rails, 0, -1):
+                if rails % cand == 0 and cand * nodes <= dmax:
+                    rpl = cand
+                    break
+            su_nodes, num_su = nodes, 1
+            leaves = rails // rpl
+            per_leaf = [nodes * rpl] * leaves
+            if rpl > 1:
+                notes.append(f"Small plane: {rpl} rails share each leaf ({nodes} nodes x {rpl} rails = "
+                             f"{nodes * rpl} links per leaf).")
+        else:
+            rpl = 1
+            su_nodes = su_nodes_for(dmax, nodes_per_rack, su_cfg or {})
+            num_su = ceil_div(nodes, su_nodes)
+            leaves = num_su * rails
+            per_leaf = []
+            for i in range(num_su):
+                n_i = min(su_nodes, nodes - i * su_nodes)
+                per_leaf += [n_i] * rails
+            racks_txt = ""
+            if nodes_per_rack and su_nodes % nodes_per_rack == 0:
+                racks_txt = f" = {su_nodes // nodes_per_rack} racks"
+            elif nodes_per_rack:
+                racks_txt = f" = {su_nodes / float(nodes_per_rack):.2f} racks (SU splits racks)"
+            notes.append(f"Rail-optimized: scalable unit (SU) = {su_nodes} nodes{racks_txt} x {rails} rails -> "
+                         f"{rails} leaves per SU, {num_su} SU(s) per plane; leaf downlinks used "
+                         f"{su_nodes}/{dmax} ({100.0 * su_nodes / dmax:.0f}%).")
+    else:
+        rpl, su_nodes, num_su = rails, nodes, 1
+        leaves = ceil_div(E, dmax)
+        base, extra = divmod(E, leaves)
+        per_leaf = [base + (1 if i < extra else 0) for i in range(leaves)]
+
+    leaf_down_used = [ceil_div(x, f) for x in per_leaf]
+    sg = spine_group(spine, up_speed)
+    spine_eff = sg.count * sg.split_factor(up_speed)
+    total_up = leaves * u
+    leaf_e_down = switch_end(leaf, lp["down_group"], speed, "leaf")
+    leaf_e_up = switch_end(leaf, lp["up_group"], up_speed, "leaf")
+    spine_e = switch_end(spine, sg, up_speed, "spine")
+
+    links.append(link_group("backend", "nic-leaf", E, speed, nic_e, leaf_e_down, nic_media,
+                            a_ports=E, b_ports=sum(leaf_down_used), multiplier=planes,
+                            a_total=nic_ports_total))
+
+    achieved = max(per_leaf) * speed / float(u * up_speed) if u else 0.0
+    S = stripe_spines(total_up, u, spine_eff) if leaves <= spine_eff else None
+    if up_speed != lp["up_group"].speed:
+        notes.append(f"Uplinks broken out to {up_speed}G ({lp['up_ports']} x {lp['up_group'].speed}G ports -> "
+                     f"{u} uplinks) to raise spine radix to {spine_eff}.")
+
+    if S is not None:
+        lps = u // S
+        spine_used = leaves * lps
+        links.append(link_group("backend", "leaf-spine", total_up, up_speed, leaf_e_up, spine_e,
+                                fabric_media, a_ports=ceil_div(total_up, leaf_e_up["split"]),
+                                b_ports=S * ceil_div(spine_used, spine_e["split"]), multiplier=planes))
+        if spine_used < spine_eff:
+            notes.append(f"Spine ports used {spine_used}/{spine_eff} -> room for "
+                         f"{(spine_eff - spine_used) // lps} more leaves per plane without a new spine.")
+        else:
+            notes.append("Spine tier is exactly full: growth needs more planes, a 3rd tier or larger spines.")
+        return {"tiers": 2, "endpoints": E, "leaves": leaves, "spines": S, "superspines": 0, "pods": 0,
+                "leaf_model": leaf.model, "spine_model": spine.model, "superspine_model": None,
+                "rails_per_leaf": rpl, "su_nodes": su_nodes, "num_su": num_su,
+                "leaf_down_links": per_leaf, "up_per_leaf": u, "up_speed": up_speed,
+                "links_per_leaf_spine": lps, "achieved_oversub": round(achieved, 3),
+                "leaf_down_ports_used_max": max(leaf_down_used), "leaf_down_ports": lp["down_ports"],
+                "spine_ports_used": spine_used, "spine_ports": spine_eff,
+                "links": links, "notes": notes}
+
+    # ---- 3-tier ------------------------------------------------------------------
+    half = spine_eff // 2
+    leaves_per_su = rails // rpl
+    lp_pod = (half // leaves_per_su) * leaves_per_su if rail_optimized else half
+    if lp_pod == 0:
+        raise DesignError("Spine radix too small to hold one scalable unit per pod")
+    pods = ceil_div(leaves, lp_pod)
+    aggs_per_pod = u
+    ssg = spine_group(superspine, up_speed)
+    ss_eff = ssg.count * ssg.split_factor(up_speed)
+    per_group = ceil_div(pods * half, ss_eff)
+    while per_group <= half and half % per_group:
+        per_group += 1
+    if per_group > half:
+        raise DesignError(f"Plane of {E} endpoints exceeds 3-tier capacity with {spine.model}/"
+                          f"{superspine.model}; add planes or use a larger-radix switch.")
+    SS = u * per_group
+    aggs = pods * aggs_per_pod
+    agg_up_total = aggs * half
+    ss_e = switch_end(superspine, ssg, up_speed, "super-spine")
+    links.append(link_group("backend", "leaf-spine", total_up, up_speed, leaf_e_up, spine_e,
+                            fabric_media, a_ports=ceil_div(total_up, leaf_e_up["split"]),
+                            b_ports=ceil_div(total_up, spine_e["split"]), multiplier=planes))
+    links.append(link_group("backend", "spine-superspine", agg_up_total, up_speed, spine_e, ss_e,
+                            fabric_media, a_ports=ceil_div(agg_up_total, spine_e["split"]),
+                            b_ports=ceil_div(agg_up_total, ss_e["split"]), multiplier=planes))
+    notes.append(f"3-tier: {pods} pod(s) of up to {lp_pod} leaves; {aggs_per_pod} spines per pod; "
+                 f"{u} super-spine group(s) x {per_group}.")
+    notes.append("3-tier adds a switch hop and optics on every path — compare the plane options: more planes "
+                 "or a higher-radix (TH6) switch may keep each plane at 2 tiers.")
+    return {"tiers": 3, "endpoints": E, "leaves": leaves, "spines": aggs, "superspines": SS, "pods": pods,
+            "leaf_model": leaf.model, "spine_model": spine.model, "superspine_model": superspine.model,
+            "rails_per_leaf": rpl, "su_nodes": su_nodes, "num_su": num_su,
+            "leaf_down_links": per_leaf, "up_per_leaf": u, "up_speed": up_speed,
+            "links_per_leaf_spine": 1, "achieved_oversub": round(achieved, 3),
+            "leaf_down_ports_used_max": max(leaf_down_used), "leaf_down_ports": lp["down_ports"],
+            "spine_ports_used": lp_pod + half, "spine_ports": spine_eff,
+            "leaves_per_pod": lp_pod, "superspine_per_group": per_group,
+            "links": links, "notes": notes}
+
+
+# ---------------------------------------------------------------------------
+# Front-end / storage (dual-homed leaf/spine, not rail-optimized)
+
+def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Switch, spine: Switch,
+                         oversub: float, dual_homed: bool, nic_media: str, fabric_media: str,
+                         border_leaves: int, leaves_override: Optional[int] = None,
+                         service_leaves: int = 0) -> Dict[str, Any]:
+    """classes: [{name, count, ports, speed, cage, lane_gbps, model}] endpoint classes.
+    A class with "_service": True sits on dedicated service leaves (counted in service_leaves), not on the
+    compute leaves. leaves_override fixes the compute leaf count (e.g. leaves per scalable unit)."""
+    notes: List[str] = []
+    links: List[Dict[str, Any]] = []
+    classes = [c for c in classes if c["count"] and c["ports"]]
+    if not classes:
+        return {"enabled": False}
+    speeds = sorted({int(c["speed"]) for c in classes})
+    lp = leaf_plan(leaf, speeds[0], oversub)
+    dg = lp["down_group"]
+    # native downlink ports consumed (fractional where a cage breaks out)
+    native_need = 0.0
+    for c in classes:
+        f = dg.split_factor(int(c["speed"]))
+        if not f:
+            raise DesignError(f"{network}: {leaf.model} downlinks cannot serve {c['speed']}G ({c['name']})")
+        c["_split"] = f
+        if not c.get("_service"):
+            native_need += c["count"] * c["ports"] / float(f)
+    leaves = max(ceil_div(native_need, lp["down_ports"]), 1)
+    if dual_homed and leaves % 2:
+        leaves += 1
+    if leaves_override:
+        leaves = int(leaves_override)
+    if dual_homed:
+        notes.append("Endpoints dual-homed to a leaf pair (EVPN multihoming / MLAG); leaves deployed in pairs.")
+
+    E = sum(c["count"] * c["ports"] for c in classes)
+    used_native_total = 0
+    for c in classes:
+        n = c["count"] * c["ports"]
+        f = c["_split"]
+        b_ports = ceil_div(n, f)
+        used_native_total += b_ports
+        links.append(link_group(network, "nic-leaf", n, int(c["speed"]),
+                                nic_end(c, c["name"]), switch_end(leaf, dg, int(c["speed"]), "leaf"),
+                                nic_media, a_ports=n, b_ports=b_ports, note=c["name"]))
+
+    up_speed = lp["up_speed"]
+    border_leaves = border_leaves + service_leaves     # every non-compute leaf uplinks like a border leaf
+    # size uplinks to the bandwidth actually attached (not the full uplink group)
+    need_bw = native_need / leaves * dg.speed / oversub
+    u_max = lp["up_ports"]
+    u = min(u_max, max(2, ceil_div(need_bw, up_speed)))
+    total_leaves = leaves + border_leaves
+    collapsed = leaves <= 2 and border_leaves == 0
+    S = 0
+    if not collapsed:
+        # try native uplinks first, then broken-out uplinks (more spine radix) until 2 tiers fit
+        ug = lp["up_group"]
+        native_up = up_speed
+        base_u = u
+        S = None
+        for fu in [1] + [x for x in sorted(ug.breakout)]:
+            us = native_up // fu
+            if native_up % fu or not ug.split_factor(us):
+                continue
+            try:
+                sg = spine_group(spine, us)
+            except DesignError:
+                continue
+            spine_eff = sg.count * sg.split_factor(us)
+            if total_leaves > spine_eff:
+                continue
+            u_links, u_max_links = base_u * fu, u_max * fu
+            # pick the spine count first, then round uplinks up to a multiple of it (even striping)
+            for cand in range(max(2, ceil_div(total_leaves * u_links, spine_eff)), u_max_links + 1):
+                u_c = ceil_div(u_links, cand) * cand
+                if u_c <= u_max_links and total_leaves * u_c <= cand * spine_eff:
+                    S, u, up_speed = cand, u_c, us
+                    break
+            if S:
+                break
+        if S is None:
+            return _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves, border_leaves,
+                                        base_u, native_up, native_need, E, fabric_media, oversub)
+        if up_speed != native_up:
+            notes.append(f"Uplinks broken out to {up_speed}G so the spine tier can reach {total_leaves} leaves.")
+        le = switch_end(leaf, ug, up_speed, "leaf")
+        se = switch_end(spine, sg, up_speed, "spine")
+        links.append(link_group(network, "leaf-spine", total_leaves * u, up_speed, le, se, fabric_media,
+                                a_ports=ceil_div(total_leaves * u, le["split"]),
+                                b_ports=S * ceil_div(total_leaves * (u // S), se["split"])))
+        if border_leaves - service_leaves:
+            notes.append(f"{border_leaves - service_leaves} border leaves ({leaf.model}) connect the fabric to the DC core / "
+                         f"internet edge; their external uplinks are not in this BOM.")
+    else:
+        notes.append("Two leaves only: collapsed leaf pair, no spine tier. Uplinks go straight to the DC core.")
+    per_leaf_bw = native_need / leaves * dg.speed
+    achieved = per_leaf_bw / float(u * up_speed) if u else 0.0
+    return {"enabled": True, "endpoints": E, "leaves": leaves, "border_leaves": border_leaves - service_leaves,
+            "service_leaves": service_leaves,
+            "spines": S, "superspines": 0, "tiers": 2 if S else 1, "leaf_model": leaf.model, "spine_model": spine.model if S else None,
+            "up_per_leaf": u, "up_speed": up_speed, "achieved_oversub": round(achieved, 3),
+            "leaf_down_ports": lp["down_ports"], "leaf_down_ports_used_avg": round(native_need / leaves, 1),
+            "classes": [{k: v for k, v in c.items() if not k.startswith("_")} for c in classes],
+            "links": links, "notes": notes, "collapsed": collapsed}
+
+
+def _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves, border_leaves, u, up_speed,
+                         native_need, E, fabric_media, oversub):
+    """Leaf / pod-spine / super-spine for front-end or storage fabrics too big for 2 tiers."""
+    sg = spine_group(spine, up_speed)
+    k = sg.count * sg.split_factor(up_speed)
+    half = k // 2
+    total_leaves = leaves + border_leaves
+    lp_pod = half
+    s_pod = stripe_spines(lp_pod * u, u, half)
+    if s_pod is None:
+        raise DesignError(f"{network}: cannot stripe {u} uplinks per leaf over {spine.model} pod spines")
+    pods = ceil_div(total_leaves, lp_pod)
+    per_group = ceil_div(pods * half, k)
+    while per_group <= half and half % per_group:
+        per_group += 1
+    if per_group > half:
+        raise DesignError(f"{network}: {total_leaves} leaves exceed 3-tier capacity of {spine.model}")
+    SS = s_pod * per_group
+    spines = pods * s_pod
+    le = switch_end(leaf, lp["up_group"], up_speed, "leaf")
+    se = switch_end(spine, sg, up_speed, "spine")
+    sse = switch_end(spine, sg, up_speed, "super-spine")
+    links.append(link_group(network, "leaf-spine", total_leaves * u, up_speed, le, se, fabric_media,
+                            a_ports=ceil_div(total_leaves * u, le["split"]),
+                            b_ports=ceil_div(total_leaves * u, se["split"])))
+    ss_links = spines * half
+    links.append(link_group(network, "spine-superspine", ss_links, up_speed, se, sse, fabric_media,
+                            a_ports=ceil_div(ss_links, se["split"]), b_ports=ceil_div(ss_links, sse["split"])))
+    notes.append(f"3-tier: {pods} pod(s) of up to {lp_pod} leaves, {s_pod} spines per pod, {SS} super-spines "
+                 f"({spine.model}).")
+    dg = lp["down_group"]
+    achieved = native_need / leaves * dg.speed / float(u * up_speed) if u else 0.0
+    return {"enabled": True, "endpoints": E, "leaves": leaves, "border_leaves": border_leaves,
+            "spines": spines, "superspines": SS, "tiers": 3, "leaf_model": leaf.model, "spine_model": spine.model,
+            "up_per_leaf": u, "up_speed": up_speed, "achieved_oversub": round(achieved, 3),
+            "leaf_down_ports": lp["down_ports"], "leaf_down_ports_used_avg": round(native_need / leaves, 1),
+            "classes": [{kk: v for kk, v in c.items() if not kk.startswith("_")} for c in classes],
+            "links": links, "notes": notes, "collapsed": False}

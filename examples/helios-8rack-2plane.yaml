@@ -1,0 +1,12 @@
+# 8 x AMD Helios racks (576 GPUs), 2 Vulcano 800G NICs per GPU in 2 planes, TH6 CPO leaf/spine
+project: {name: "Helios 8 racks 2 planes"}
+cluster:
+  platform: mi450-helios
+  racks: 8
+  overrides:
+    backend_nic: {count: 8}     # 2 NICs per GPU x 4 GPUs per tray
+backend:
+  planes: 2
+  plane_mode: nic
+  leaf: SSE-T8264C
+  spine: SSE-T8264C
