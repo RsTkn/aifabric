@@ -257,12 +257,17 @@ Each design models a data hall to turn the port map into orderable cable lengths
   (`network_racks.leaf_rack_switches` per rack).
 - **Core rows:** back-end spines and super-spines, front-end spines and service leaves, storage, in-band and OOB
   aggregation / core switches (`network_racks.core_rack_switches` per rack, `layout.usable_ru` per rack).
+  By default a core row holds as many network racks as fit in the longest compute row
+  (`layout.core_racks_per_row: auto`, or a number).
+- **Rack widths:** network racks are `rack_width_m` (0.6 m); compute racks can differ with `compute_rack_width_m`.
+  Helios defaults to 1.2 m (double-wide ORv3), so an SU row is 7 x 1.2 m + 2 network racks = 9.6 m and its core
+  rows hold 16 network racks. Positions, cable lengths and the floor plan use the real widths.
 - **Cable length:** overhead-tray route (|dx| + |dy|) plus rise/drop plus slack, rounded up to a standard length
   (1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40, 50 ... m).
 
 ```yaml
-layout: {rack_width_m: 0.6, rack_depth_m: 1.2, aisle_m: 1.2, max_racks_per_row: 24,
-         network_position: end, vertical_m: 3, slack_m: 2}
+layout: {rack_width_m: 0.6, compute_rack_width_m: 1.2, rack_depth_m: 1.2, aisle_m: 1.2, max_racks_per_row: 24,
+         core_racks_per_row: auto, network_position: end, vertical_m: 3, slack_m: 2}
 ```
 
 Outputs:

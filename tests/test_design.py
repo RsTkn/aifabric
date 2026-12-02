@@ -553,6 +553,19 @@ class HeliosReference(unittest.TestCase):
             self.assertEqual(o["leaves"], d["summary"]["network_racks"])  # one SSE-G3850 per network rack
             self.assertEqual(bom_prefix(d, "Rack-integrated OOB switch"), 140)
 
+    def test_double_wide_layout(self):
+        for d in (self.d, self.d2):
+            lo = d["layout"]
+            self.assertEqual(lo["compute_rack_width_m"], 1.2)
+            rows = lo["rows"]
+            compute = [r for r in rows if r["kind"] == "compute"]
+            core = [r for r in rows if r["kind"] == "core"]
+            self.assertEqual(compute[0]["length_m"], 9.6)            # 7 x 1.2 m + 2 network racks x 0.6 m
+            self.assertEqual(lo["core_racks_per_row"], 16)
+            self.assertTrue(all(r["length_m"] <= compute[0]["length_m"] for r in core))
+            xs = sorted(r["x_m"] for r in lo["compute_rack_positions"] if r["row"] == 1)
+            self.assertEqual(round(xs[1] - xs[0], 2), 1.2)
+
     def test_checks_pass(self):
         for d in (self.d, self.d2):
             self.assertTrue(d["summary"]["checks_passed"], [c for c in d["checks"] if not c["ok"]])

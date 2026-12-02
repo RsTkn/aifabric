@@ -192,5 +192,5 @@ platforms:
       oob: {scheme: tiered}
       inband: {enabled: true}
       network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}
-      layout: {usable_ru: 48}
+      layout: {usable_ru: 48, compute_rack_width_m: 1.2}   # Helios is a double-wide ORv3 rack
     scale_up: "UALink across in-rack switch trays (closed domain, not in network BOM)"

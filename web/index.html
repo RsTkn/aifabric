@@ -180,6 +180,10 @@
         <label>Switches per SU leaf rack <input name="network_racks.leaf_rack_switches" type="number" min="1" placeholder="8"></label>
         <label>Switches per core rack <input name="network_racks.core_rack_switches" type="number" min="1" placeholder="8"></label>
       </div>
+      <div class="row">
+        <label>Compute rack width (m) <input name="layout.compute_rack_width_m" type="number" step="0.1" min="0.3" placeholder="= network rack"></label>
+        <label>Core racks per row <input name="layout.core_racks_per_row" type="number" min="1" placeholder="auto (match compute rows)"></label>
+      </div>
       <label>Usable RU per rack <input name="layout.usable_ru" type="number" min="10" value="40"></label>
     </fieldset>
 

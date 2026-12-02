@@ -253,7 +253,7 @@ function render(d) {
     const kinds = Object.keys(lo.cable_lengths);
     const bins = [...new Set(kinds.flatMap((k) => Object.keys(lo.cable_lengths[k])))].sort((a, b) => a - b);
     const kindName = { nic: "NIC → shuffle/leaf", sw: "Shuffle → leaf", "leaf-spine": "Leaf → spine", "spine-superspine": "Spine → super-spine" };
-    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${lo.compute_racks} compute racks, ${lo.patch_racks} shuffle/patch racks, ${lo.leaf_racks} leaf racks, ${lo.core_racks} core racks. Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
+    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${lo.compute_racks} compute racks, ${lo.patch_racks} shuffle/patch racks, ${lo.leaf_racks} leaf racks, ${lo.core_racks} core racks (${lo.core_racks_per_row} per row; compute racks ${lo.compute_rack_width_m} m wide, network racks ${lo.options.rack_width_m} m). Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
       `<div class="svg">${d.svgs.floorplan || ""}</div>` +
       "<h3>Back-end cable lengths</h3>" + table(["Length (m)", ...kinds.map((k) => kindName[k] || k)],
         bins.map((b) => [b + " m", ...kinds.map((k) => lo.cable_lengths[k][b] || 0)]), kinds.map((_, i) => i + 1)) +

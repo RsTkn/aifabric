@@ -19,6 +19,9 @@ from typing import Any, Dict, List, Optional, Tuple
 DEFAULTS = {"rack_width_m": 0.6, "rack_depth_m": 1.2, "aisle_m": 1.2, "max_racks_per_row": 24,
             "network_position": "end", "vertical_m": 3.0, "slack_m": 2.0, "rack_ru": 42, "usable_ru": 40,
             "cassettes_per_ru": 4,
+            # compute_rack_width_m: compute rack width (None = rack_width_m; Helios double-wide ORv3 = 1.2)
+            # core_racks_per_row: "auto" = as many network racks as fit in the longest compute row, or a number
+            "compute_rack_width_m": None, "core_racks_per_row": "auto",
             "bins_m": [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 100, 120, 150, 200]}
 
 
@@ -60,14 +63,19 @@ class Layout:
     def pitch(self) -> float:
         return self.o["rack_depth_m"] + self.o["aisle_m"]
 
-    def _xy(self, row: int, slot: int) -> Tuple[float, float]:
-        return ((slot + 0.5) * self.o["rack_width_m"], row * self.pitch)
+    @property
+    def cw(self) -> float:
+        """Compute rack width (double-wide racks such as Helios are wider than network racks)."""
+        return float(self.o.get("compute_rack_width_m") or self.o["rack_width_m"])
 
-    def _add_rack(self, name: str, kind: str, row: int, slot: int, su: Optional[int] = None) -> Dict[str, Any]:
+    def _add_rack(self, name: str, kind: str, row: int, slot: int, su: Optional[int] = None,
+                  x0: Optional[float] = None, w: Optional[float] = None) -> Dict[str, Any]:
+        w = float(w if w is not None else self.o["rack_width_m"])
+        x0 = float(x0 if x0 is not None else slot * w)
         r = {"rack": name, "kind": kind, "row": row + 1, "slot": slot + 1, "su": su, "devices": [],
-             "ru_used": 0}
+             "ru_used": 0, "x_m": round(x0, 3), "w_m": w}
         self.rack_list.append(r)
-        self.pos[name] = self._xy(row, slot)
+        self.pos[name] = (x0 + w / 2.0, row * self.pitch)
         return r
 
     def _fill(self, racks: List[Dict[str, Any]], devices: List[Tuple[str, str, int]], per_rack: int):
@@ -123,6 +131,8 @@ class Layout:
         leaf_model = be["plane"]["leaf_model"] if be.get("enabled") else None
         leaf_ru = self.cat.switch(leaf_model).ru if leaf_model else 0
         row = 0
+        cw, nw = self.cw, float(o["rack_width_m"])
+        self.max_row_len = 0.0
         self.su_groups = self._su_groups(be)
         for gi, g in enumerate(self.su_groups):
             racks = g["racks"]
@@ -143,16 +153,21 @@ class Layout:
                 net_here = n_net if ri == mid else 0
                 half = len(chunk) // 2 if o["network_position"] == "middle" else len(chunk)
                 slots = [k if k < half else k + net_here for k in range(len(chunk))]
+
+                def x_of(k):                       # left edge of compute rack k in this row (metres)
+                    return k * cw if k < half else half * cw + net_here * nw + (k - half) * cw
+                row_len = len(chunk) * cw + net_here * nw
+                self.max_row_len = max(self.max_row_len, row_len)
                 for k, rk in enumerate(chunk):
-                    rec = self._add_rack("R%03d" % (rk + 1), "compute", row, slots[k], g["su"])
+                    rec = self._add_rack("R%03d" % (rk + 1), "compute", row, slots[k], g["su"], x_of(k), cw)
                     rec["devices"].append({"name": "%d compute nodes" % self.npr, "model": "compute", "ru": 0,
                                            "u": 1})
                 if net_here:
                     base = half
-                    patch = [self._add_rack("NET-SU%d-PP%d" % (g["su"], i + 1), "patch", row, base + i, g["su"])
-                             for i in range(n_patch)]
+                    patch = [self._add_rack("NET-SU%d-PP%d" % (g["su"], i + 1), "patch", row, base + i, g["su"],
+                                            half * cw + i * nw, nw) for i in range(n_patch)]
                     leafr = [self._add_rack("NET-SU%d-LF%d" % (g["su"], i + 1), "leaf", row, base + n_patch + i,
-                                            g["su"]) for i in range(n_leaf)]
+                                            g["su"], half * cw + (n_patch + i) * nw, nw) for i in range(n_leaf)]
                     for i, sh in enumerate(g["shuffles"]):
                         rk = patch[i // cas_per_rack]
                         u = (i % cas_per_rack) // int(o["cassettes_per_ru"]) + 1
@@ -169,7 +184,7 @@ class Layout:
                         f0, f1 = i * len(fe_d) // n_leaf, (i + 1) * len(fe_d) // n_leaf
                         self._fill([rk], be_l[b0:b1] + fe_d[f0:f1], 10 ** 6)
                 self.rows.append({"row": row + 1, "kind": "compute", "su": g["su"], "compute_racks": len(chunk),
-                                  "network_racks": net_here})
+                                  "network_racks": net_here, "length_m": round(row_len, 2)})
                 row += 1
         self.compute_rows = row
 
@@ -215,7 +230,15 @@ class Layout:
                 cnt, used = 0, 0
             cnt += 1
             used += ru
-        per_row = int(self.o["max_racks_per_row"])
+        nw = float(self.o["rack_width_m"])
+        cpr = self.o.get("core_racks_per_row", "auto")
+        if str(cpr).lower() == "auto" or not cpr:
+            # keep core rows no longer than the compute rows (Helios: 7 x 1.2 m + 2 network racks -> 16 racks)
+            per_row = max(4, int((self.max_row_len + 1e-6) // nw)) if self.max_row_len else \
+                int(self.o["max_racks_per_row"])
+        else:
+            per_row = int(cpr)
+        self.core_per_row = per_row
         racks = []
         row = self.compute_rows
         for i in range(n_racks):
@@ -223,8 +246,9 @@ class Layout:
             racks.append(self._add_rack("CORE-%02d" % (i + 1), "core", r, s))
         self.core_rows = int(math.ceil(n_racks / float(per_row)))
         for r in range(self.core_rows):
+            k = min(per_row, n_racks - r * per_row)
             self.rows.append({"row": row + r + 1, "kind": "core", "su": None, "compute_racks": 0,
-                              "network_racks": min(per_row, n_racks - r * per_row)})
+                              "network_racks": k, "length_m": round(k * nw, 2)})
         self._fill(racks, devs, self.core_max)
 
     # ---------------------------------------------------------------- lengths
@@ -279,10 +303,13 @@ class Layout:
         return {"options": {k: v for k, v in self.o.items()}, "rows": self.rows,
                 "compute_racks": kinds["compute"], "patch_racks": kinds["patch"], "leaf_racks": kinds["leaf"],
                 "core_racks": kinds["core"], "network_racks": kinds["patch"] + kinds["leaf"] + kinds["core"],
-                "hall_m": (round(max(x for x, _ in self.pos.values()) + self.o["rack_width_m"], 1),
+                "core_racks_per_row": getattr(self, "core_per_row", None),
+                "compute_rack_width_m": self.cw,
+                "hall_m": (round(max(r["x_m"] + r["w_m"] for r in self.rack_list), 1),
                            round(max(y for _, y in self.pos.values()) + self.o["rack_depth_m"], 1)),
                 "racks": [{k: v for k, v in r.items()} for r in self.rack_list if r["kind"] != "compute"],
-                "compute_rack_positions": [{"rack": r["rack"], "row": r["row"], "slot": r["slot"], "su": r["su"]}
+                "compute_rack_positions": [{"rack": r["rack"], "row": r["row"], "slot": r["slot"], "su": r["su"],
+                                            "x_m": r["x_m"], "w_m": r["w_m"]}
                                            for r in self.rack_list if r["kind"] == "compute"]}
 
 

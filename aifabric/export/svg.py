@@ -422,8 +422,9 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
     rows = sorted({r["row"] for r in lo["racks"]} | {r["row"] for r in lo["compute_rack_positions"]})
     shown = rows[:max_rows]
     racks = [dict(r, kind="compute") for r in lo["compute_rack_positions"]] + lo["racks"]
-    max_slot = max(r["slot"] for r in racks)
-    w = max(left + max_slot * cell + 40, 760)
+    ppm = cell / float(lo["options"]["rack_width_m"])          # pixels per metre: a network rack = one cell
+    max_x = max(r.get("x_m", (r["slot"] - 1) * 0.6) + r.get("w_m", 0.6) for r in racks)
+    w = max(int(left + max_x * ppm + 40), 760)
     h = 70 + len(shown) * (cell + gap_y) + 60
     col = {"compute": ("#e5e7eb", "#9ca3af"), "patch": ("#ccfbf1", "#0f766e"), "leaf": ("#ede9fe", "#6d28d9"),
            "core": ("#ffedd5", "#c2410c")}
@@ -443,7 +444,7 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
         for r in by_row.get(rw, []):
             fill, stroke = col[r["kind"]]
             out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="2" fill="%s" stroke="%s" stroke-width="1"/>'
-                       % (left + (r["slot"] - 1) * cell, y, cell - 2, cell, fill, stroke))
+                       % (left + r["x_m"] * ppm, y, r["w_m"] * ppm - 2, cell, fill, stroke))
     y = 55 + len(shown) * (cell + gap_y) + 12
     lx = 20
     for k, lab in (("compute", "Compute rack"), ("patch", "Shuffle / patch rack"), ("leaf", "SU leaf rack"),
