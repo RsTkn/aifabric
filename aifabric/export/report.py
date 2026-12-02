@@ -64,8 +64,9 @@ def to_markdown(d: Dict[str, Any]) -> str:
         ]))
         L += [""] + ["- " + n for n in be["notes"]]
         L.append("\n### Plane options considered\n")
-        L.append(_table(["Option", "SU racks", "Tiers", "Switches", "Optics", "Max GPUs @2-tier", "Compatible", "Chosen"],
-                        [[o["label"], o.get("su_racks", ""), o.get("tiers", ""), o.get("switches", ""), o.get("optics", ""),
+        L.append(_table(["Option", "Uplinks", "SU racks", "Tiers", "Switches", "Optics", "Max GPUs @2-tier",
+                         "Compatible", "Chosen"],
+                        [[o["label"], o.get("uplinks", ""), o.get("su_racks", ""), o.get("tiers", ""), o.get("switches", ""), o.get("optics", ""),
                           o.get("max_gpus_2tier", ""), ("yes" if o.get("compatible") else "no") if "error" not in o
                           else "n/a: " + o["error"], "**yes**" if o.get("selected") else ""]
                          for o in be["options"]]))

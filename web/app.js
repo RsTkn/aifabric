@@ -183,10 +183,10 @@ function render(d) {
   if (n.backend.enabled) {
     const be = n.backend;
     panes["Plane options"] = `<p class="hint">Every plane split this NIC and switch support, sized and ranked (fewest tiers, then switches, then optics). Pick one with Planes / Plane mode / Uplink speed.</p>` +
-      table(["Option", "SU racks", "Tiers", "Leaves", "Spines", "Super-spines", "Switches", "Optics", "Max GPUs @2-tier", "Compatible", "Chosen"],
-        be.options.map((o) => o.error ? [o.label, "", "—", "", "", "", "", "", "", "n/a: " + o.error, ""] :
-          [o.label, o.su_racks, o.tiers, o.leaves, o.spines, o.superspines, o.switches, o.optics, o.max_gpus_2tier,
-           o.compatible ? "yes" : "no — " + (o.issues[0] || ""), o.selected ? "✔" : ""]), [1, 2, 3, 4, 5, 6, 7, 8]);
+      table(["Option", "Uplinks", "SU racks", "Tiers", "Leaves", "Spines", "Super-spines", "Switches", "Optics", "Max GPUs @2-tier", "Compatible", "Chosen"],
+        be.options.map((o) => o.error ? [o.label, "", "", "—", "", "", "", "", "", "", "n/a: " + o.error, ""] :
+          [o.label, o.uplinks, o.su_racks, o.tiers, o.leaves, o.spines, o.superspines, o.switches, o.optics, o.max_gpus_2tier,
+           o.compatible ? "yes" : "no — " + (o.issues[0] || ""), o.selected ? "✔" : ""]), [2, 3, 4, 5, 6, 7, 8, 9]);
     panes["Switch options"] = `<p class="hint">Best plane option for each Supermicro back-end switch (leaf = spine). Pluggable switches use MPO-12 / MPO-16 optics; SSE-T8264C uses co-packaged optics with MMC-16 faceplate connectors and 200G lanes (200G-lane NICs only).</p>` +
       table(["Switch", "Gen", "Optics / connector", "Best option", "Tiers", "Switches", "RU", "Optics", "Compatible", ""],
         be.switch_options.map((o) => o.error ? [o.model, o.generation, o.optics_desc, "n/a: " + o.error, "", "", "", "", "", ""] :

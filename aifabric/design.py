@@ -11,7 +11,7 @@ from .catalog import Catalog, CatalogError
 from .clos import DesignError, ceil_div, leaf_plan, link_group, nic_end, plane_capacity, \
     size_backend_plane, size_ethernet_fabric, spine_group, su_nodes_for, switch_end
 from .growth import build_growth
-from .optics import items_for_link_group
+from .optics import fmt_speed, items_for_link_group
 
 DEFAULTS: Dict[str, Any] = {
     "project": {"name": "AI Fabric", "customer": "", "author": ""},
@@ -269,9 +269,15 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
         warns += w
     errs = [w for w in warns if not w.startswith("NOTE:")]
     sw = (plane["leaves"] + plane["spines"] + plane["superspines"]) * P
-    label = _plane_label(G, S, speed, rails) + (", uplinks %dG" % up_speed if up_speed else "")
+    native = lp_native["up_speed"]
+    if up_speed:
+        up_desc = "%s (%s port as %d x %s)" % (fmt_speed(up_speed), fmt_speed(native), native // up_speed,
+                                               fmt_speed(up_speed))
+    else:
+        up_desc = "%s native" % fmt_speed(native)
+    label = _plane_label(G, S, speed, rails) + ", uplinks %s" % fmt_speed(up_speed or native)
     return {"mode": _plane_mode(G, S), "planes": P, "nic_groups": G, "port_split": S,
-            "uplinks": "native" if up_speed is None else "%dG" % up_speed,
+            "uplinks": up_desc,
             "uplink_speed": up_speed or lp_native["up_speed"],
             "uplink_choice": up, "rails_per_plane": rails, "endpoint_speed": speed, "nic": nic,
             "plane": plane, "tiers": plane["tiers"], "switches": sw,
