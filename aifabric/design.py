@@ -463,6 +463,7 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
             "su_gpus": best["su_nodes"] * cl["gpus_per_node"],
             "switch_options": switch_comparison(cfg, cat, cl, best),
             "rails_per_plane": best["rails_per_plane"], "nic": nic, "endpoint_speed": best["endpoint_speed"],
+            "nic_desc": _nic_desc(nic, cl["gpus_per_node"]),
             # links one rack puts on one rail of one plane (Helios 4 planes: 18 x 400G)
             "rack_rail_plane_links": cl["nodes_per_rack"] * plane["endpoints"] // cl["nodes"] // best["rails_per_plane"],
             "oversub_requested": float(b["oversubscription"]),
@@ -733,6 +734,17 @@ def design_inband(cfg, cat, cl) -> Dict[str, Any]:
     return {"enabled": True, "ports": ports, "access": n_acc, "aggs": aggs, "cores": cores,
             "access_model": acc.model, "agg_model": agg.model, "core_model": core.model,
             "switches": inv, "links": links, "notes": notes}
+
+
+def _nic_desc(nic: Dict[str, Any], gpn: int) -> str:
+    """'4 x ConnectX-8 SuperNIC (1 per GPU, 2 x 400G ports each) = 8 x 400G per node' for multi-port NICs."""
+    n, pn, sp = int(nic["count"]), int(nic.get("ports_per_nic", 1)), int(nic["speed"])
+    model = str(nic.get("model", "NIC")).split(" (")[0]
+    if pn > 1 and n % pn == 0:
+        k = n // pn
+        per = "1 per GPU, " if k == gpn else ""
+        return "%d x %s (%s%d x %dG ports each) = %d x %dG per node" % (k, model, per, pn, sp, n, sp)
+    return "%s — %d x %dG per node" % (nic.get("model", "NIC"), n, sp)
 
 
 def _mgmt_down_ports(sw: Switch, uplinks: int, peer: int) -> int:

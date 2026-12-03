@@ -200,6 +200,23 @@ class Exports(unittest.TestCase):
         self.assertTrue(all(c["unit_price"] is None for c in d["bom"]["consolidated"]))
 
 
+
+class GB300Nic(unittest.TestCase):
+    def test_one_cx8_per_gpu_two_ports(self):
+        from aifabric.export.svg import all_svgs
+        for planes in (2, 4):
+            cfg = yaml.safe_load(open(os.path.join(ROOT, "examples", "gb300-nvl72-16rack.yaml")))
+            cfg["backend"]["planes"] = planes
+            d = run_design(cfg)
+            be = d["networks"]["backend"]
+            assert be["nic"]["ports_per_nic"] == 2
+            assert be["nic_desc"].startswith("4 x ConnectX-8 SuperNIC (1 per GPU, 2 x 400G ports each)")
+            svg = all_svgs(d)["backend"]
+            assert "ConnectX-8 #4" in svg and "ConnectX-8 #5" not in svg
+            assert svg.count(">Port 1 ") == 4 and svg.count(">Port 2 ") == 4
+            assert "NIC8" not in svg
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -40,7 +40,7 @@ def to_markdown(d: Dict[str, Any]) -> str:
         pl = be["plane"]
         L.append("\n## 2. Back-end (scale-out) fabric\n")
         L.append(_table(["Parameter", "Value"], [
-            ["NIC", "%s, %d per node @ %dG" % (be["nic"].get("model"), be["nic"]["count"], be["nic"]["speed"])],
+            ["NIC", be["nic_desc"]],
             ["Plane design", be["plane_desc"]],
             ["Scalable unit (SU)", "%d nodes = %s racks = %d GPUs" % (be["su_nodes"], "{:g}".format(be["su_racks"]),
                                                                     be["su_gpus"])],

@@ -272,7 +272,37 @@ def backend_svg(d: Dict[str, Any]) -> str:
         out.append(_r(xs_sh, y0 - 4, 100, rows * rh + 8, "#fff7ed", "#c2410c", 1, 4, dash="4 3"))
         out.append(_t(xs_sh + 50, y0 + rows * rh + 16, "%s %s" % (
             "trunk" if sh.get("form") == "trunk" else "cassette", sh["size"]), 9, "#9a3412", "middle"))
-    for i in range(n_nics):
+    pn = int(nic.get("ports_per_nic", 1))
+    multi = pn > 1 and pn == ppc and n_nics % pn == 0      # one multi-port NIC per cage (ConnectX-8 / -9)
+    if multi:
+        short = str(nic.get("model", "NIC")).split(" SuperNIC")[0].split(" (")[0]
+        out[[i for i, s in enumerate(out) if "GPU → NIC → cage" in s][0]] = _t(
+            34, y_det + 22, "One %s: GPU → %s (1 per GPU, %d ports) → plane legs" % (term, short, pn), 13, weight="700")
+        for j in range(n_nics // pn):
+            ports = list(range(j * pn, (j + 1) * pn))
+            s0 = slots[ports[0]]
+            top, bot = y0 + j * pn * rh + 2, y0 + (j + 1) * pn * rh - 2
+            out.append(_l(xs_gpu + 64, gpu_y[s0["gpu"]], xs_nic, (top + bot) / 2, "#475569", 1.1, 0.8))
+            out.append(_r(xs_nic, top, 150, bot - top, "#f8fafc", rc[s0["rail"] % len(rc)], 1.6, 4))
+            out.append(_t(xs_nic + 75, (top + bot) / 2 - 2, "%s #%d" % (short, j + 1), 10, INK, "middle", "700"))
+            out.append(_t(xs_nic + 75, (top + bot) / 2 + 10, "OSFP%d · %d x %dG" % (j + 1, pn, nic["speed"]),
+                          9, MUTED, "middle"))
+            for k, i in enumerate(ports):
+                x = slots[i]
+                g, r = x["group"], x["rail"]
+                ny = y0 + i * rh
+                py = ny + rh / 2
+                out.append(_l(xs_nic + 150, py, xs_cage, py, rc[r % len(rc)], 1.4))
+                out.append(_r(xs_cage, ny + 2, 110, rh - 4, "#ffffff", rc[r % len(rc)], 1.6, 3))
+                p0 = g * S
+                pl_txt = "P%d" % (p0 + 1) if S == 1 else "P%d-%d" % (p0 + 1, p0 + S)
+                out.append(_t(xs_cage + 55, py + 4, "Port %d · R%d → %s" % (k + 1, r + 1, pl_txt), 9, INK, "middle"))
+                for leg in range(S):
+                    p = p0 + leg
+                    out.append(_l(xs_cage + 110, py + (leg - (S - 1) / 2.0) * 2, xs_pl, plane_y[p], pc[p], 1.3, 0.75))
+        out.append(_t(34, y0 + rows * rh + 34, "1 x %s per GPU: port 1 -> plane group A, port 2 -> plane group B; "
+                      "both ports are that GPU's rail, so every GPU reaches every plane." % short, 9, MUTED))
+    for i in ([] if multi else range(n_nics)):
         x = slots[i]
         g, r, c, k = x["group"], x["rail"], x["cage"], x["port"]
         ny = y0 + row_of[i] * rh
@@ -288,7 +318,7 @@ def backend_svg(d: Dict[str, Any]) -> str:
             p = g * S + leg
             yl = cy + (leg - (S - 1) / 2.0) * 2
             out.append(_l(xs_cage + 110, yl, xs_pl, plane_y[p], pc[p], 1.3, 0.75))
-    for c in range(n_cage):
+    for c in ([] if multi else range(n_cage)):
         cs = [slots[c * ppc + k] for k in range(ppc)]
         grps = sorted({x["group"] for x in cs})
         col = pc[grps[0] * S] if len(grps) == 1 else rc[cs[0]["rail"] % len(rc)]
@@ -322,7 +352,8 @@ def backend_svg(d: Dict[str, Any]) -> str:
     facts = [
         "Plane = colour. %d planes = %d NIC port group(s) x %d leg(s) per port at %dG." % (
             P, G, S, be["endpoint_speed"]),
-        "Rail = leaf outline colour = NIC port position, the same on every %s." % term,
+        ("Rail = leaf outline colour = GPU position (both ports of its %s), the same on every %s." % (short, term))
+        if multi else "Rail = leaf outline colour = NIC port position, the same on every %s." % term,
         "Rail-k port of every %s in an SU lands on that SU's rail-k leaf of each plane it serves." % term,
         "SU = %d %ss (%g racks): %d leaves per plane, %d per SU." % (
             su_nodes, term, su_nodes / float(npr), lps, lps * P),

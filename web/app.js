@@ -164,7 +164,7 @@ function render(d) {
   if (n.backend.enabled) {
     const be = n.backend, pl = be.plane;
     panes["Back-end"] = table(["Parameter", "Value"], [
-      ["NIC", `${be.nic.model} — ${be.nic.count} x ${be.nic.speed}G per node`],
+      ["NIC", be.nic_desc],
       ["Plane design", be.plane_desc],
       ["Scalable unit (SU)", `${be.su_nodes} nodes = ${be.su_racks} racks = ${be.su_gpus} GPUs`],
       ["Endpoint speed / rails per plane", `${be.endpoint_speed}G / ${be.rails_per_plane}`],

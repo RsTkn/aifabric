@@ -13,6 +13,7 @@
 #   lane_options   lane rates the NIC can run; the engine picks the one matching the leaf
 #   count          back-end NIC *ports* per node (ConnectX-8/9: 2 ports per GPU)
 #   ports_per_cage ports sharing one transceiver cage (CX-8: 2 x 400G on one 800G OSFP; CX-9: 2 x 800G on 1.6T)
+#   ports_per_nic  ports on one NIC (CX-8 / CX-9: 1 NIC per GPU with 2 ports; default 1 = every port is its own NIC)
 #   nic_groups     optional: NICs per node always split into this many plane groups (Helios: 2)
 #   plane_options  allowed plane counts for this platform (1 = single plane; 4 = 800G -> 4 x 200G planes).
 #                  Every GPU has 2 port groups; each NIC port fans out to at most 4 planes (4 planes -> 2 per
@@ -66,7 +67,7 @@ platforms:
     gpus_per_node: 8
     nodes_per_rack: 4
     rack_scale: false
-    backend_nic: {count: 16, speed: 400, ports_per_cage: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
+    backend_nic: {count: 16, speed: 400, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
     default_backend: {leaf: SSE-T8164, spine: SSE-T8164}
     frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 B3220 2x200G"}
     oob_ports_per_node: 2
@@ -93,7 +94,7 @@ platforms:
     nodes_per_rack: 18
     rack_scale: true
     node_term: compute tray        # what one node is called in diagrams and port maps
-    backend_nic: {count: 8, speed: 400, ports_per_cage: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
+    backend_nic: {count: 8, speed: 400, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 100, lane_options: [100], nic_groups: 2, plane_options: [2, 4], model: "ConnectX-8 SuperNIC (2 x 400G ports on one 800G OSFP)"}
     default_backend: {leaf: SSE-T8164, spine: SSE-T8164}
     frontend_nic: {count: 2, speed: 200, cage: QSFP112, lane_gbps: 100, model: "BlueField-3 2x200G"}
     oob_ports_per_node: 2
@@ -106,7 +107,7 @@ platforms:
     gpus_per_node: 8
     nodes_per_rack: 4
     rack_scale: false
-    backend_nic: {count: 16, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    backend_nic: {count: 16, speed: 800, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
     frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     oob_ports_per_node: 2
@@ -120,7 +121,7 @@ platforms:
     nodes_per_rack: 18
     rack_scale: true
     node_term: compute tray        # what one node is called in diagrams and port maps
-    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
     frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     oob_ports_per_node: 2
