@@ -217,7 +217,15 @@ function render(d) {
     const o = n.oob;
     panes["OOB"] = table(["Parameter", "Value"], [["Management ports", `${o.ports} (compute racks ${o.compute_ports}, network racks / infra ${o.infra_ports})`],
       ...(o.scheme === "tiered" ? [["Compute-rack access", `${o.compute_access} x ${o.compute_access_model}`], ["Network racks", o.network_racks]] : []),
-      ["Console servers", o.console_servers]]) + "<h3>Switches</h3>" + swTable(o) + notes(o.notes);
+      ...(o.agg_groups ? [
+        ["Compute-rack uplinks", `${o.compute_uplinks} per rack, dual-homed to an aggregation MC-LAG pair`],
+        ["Network-rack uplinks", `${o.network_uplinks} per ${o.network_access_model}, dual-homed to an aggregation MC-LAG pair`],
+        ["Aggregation → core", `1 x 100G from each aggregation switch to each core switch (core MC-LAG pair, ${o.core_ports_used} of ${o.core_ports} ports)`],
+        ["MC-LAG peer links", `${o.mclag_peer_links} x 100G per pair`]] : []),
+      ["Console servers", o.console_servers]]) + "<h3>Switches</h3>" + swTable(o) +
+      (o.agg_groups ? "<h3>Racks → aggregation MC-LAG pairs</h3>" + table(["Aggregation pair", "Racks", "Count", "Uplinks per rack"],
+        o.agg_groups.map((g) => [g.name, `${g.kind}: ${g.racks[0]} – ${g.racks[g.racks.length - 1]}`, g.racks.length,
+          g.kind === "compute" ? o.compute_uplinks : o.network_uplinks]), [2]) : "") + notes(o.notes);
   }
   if (n.inband && n.inband.enabled) {
     const x = n.inband;

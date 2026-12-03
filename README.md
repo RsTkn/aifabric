@@ -21,7 +21,7 @@ It covers five networks:
 | Back-end (scale-out) | Rail-optimized leaf/spine per plane (rails are never converged: every rail has its own leaf even in small clusters; spines join the rails); 1-, 2- or 3-tier; multiplane; breakout-aware radix; shuffle cassettes or shuffler trunk cables |
 | Front-end | Dual-homed leaf pairs (cluster-wide or per back-end SU), spines, border leaves, optional dedicated storage / control leaf pairs and edge-router links; storage can be converged onto it |
 | Storage | Optional dedicated leaf/spine fabric |
-| OOB | **flat**: 1G leaves in compute racks + one aggregation pair; **tiered**: rack-integrated access per compute rack, one access switch per network rack, aggregation pairs and an OOB core pair; console servers |
+| OOB | **flat**: 1G leaves in compute racks + one aggregation pair; **tiered**: rack-integrated access per compute rack (built into rack-scale systems such as Helios) and one access switch per network rack, each dual-homed with 2 x 100G to an aggregation MC-LAG pair; aggregation dual-homed (1 x 100G to each core) to the OOB core MC-LAG pair; MC-LAG peer links in the BOM; console servers |
 | In-band management | Per-node 1/10G ports -> access switches packed across racks -> aggregation pairs -> core pair |
 
 Every link turns into transceivers (with OSFP flat-top or finned-top heatsink per end), fibers and spares.
@@ -301,7 +301,7 @@ At 8 planes, OSFP1/3 feed planes 1-4 and OSFP2/4 feed planes 5-8.
 |---|---|
 | Back-end | SU (rail pod) = 7 racks; 4 leaves per plane per SU, 20 SUs -> 320 leaves + 256 spines (SSE-T8264S). Leaf: 32 x 1.6T down as 4 x 400G (126 used), 32 x 1.6T up as 2 x 800G -> 1 x 800G to each of 64 spines per plane. 2x2 shuffler trunk cables, 4 per tray (10,080) |
 | Front-end | Salina DPU 2 x 400G per tray (storage + management). 4 SSE-T8164 leaves per SU (63 x 400G down, 64 x 400G up), 64 SSE-T8164 spines, border / storage / control leaf pairs, 2 edge routers |
-| OOB (tiered) | Rack-integrated access per Helios rack -> 6 SSE-F3648; one SSE-G3850 per network rack -> 6 SSE-C4632SB; 2 SSE-C4632SB core |
+| OOB (tiered) | OOB switch built into each Helios rack, 2 x 100G dual-homed -> 10 SSE-C4632SB (5 MC-LAG pairs); one SSE-G3850 per network rack, 2 x 100G -> 6 SSE-C4632SB; every agg 1 x 100G to each of 2 SSE-C4632SB core (MC-LAG pair) |
 | In-band | 10G per tray -> 53 SSE-F3648 -> 4 SSE-C4632SB aggregation -> 2 SSE-C4632SB core |
 | Racks | 2 network racks per SU (16 back-end + 4 front-end leaves), 16 back-end spines per core rack (48 usable RU) |
 

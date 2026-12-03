@@ -578,8 +578,130 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             'fill="#ffffff"/>%s%s</svg>') % (Wd, h, Wd, h, "".join(lines), "".join(out))
 
 
+def _pair_box(out, lines, x, y, w, head, col, labels=("A", "B"), mclag=True):
+    """Two switches side by side in a tinted box with a dashed MC-LAG peer link; returns their x centres."""
+    h = 30
+    out.append(_r(x, y - 22, w, h + 44, col, col, 1.2, 8, op=0.06))
+    out.append(_t(x + 8, y - 8, head, 10, col, weight="700"))
+    bw = (w - 16 - 30) / 2.0
+    cs = []
+    for b in range(2):
+        bx = x + 8 + b * (bw + 30)
+        stroke = (PORT_A, PORT_B)[b]
+        out.append(_r(bx, y, bw, h, "#ffffff", stroke, 1.8, 4))
+        out.append(_t(bx + bw / 2, y + 19, labels[b], 10, INK, "middle", "600"))
+        cs.append(bx + bw / 2)
+    px = x + 8 + bw
+    out.append(_l(px, y + h / 2, px + 30, y + h / 2, col, 2, 1, "4 3"))
+    if mclag:
+        out.append(_t(x + w / 2, y + h + 14, "MC-LAG pair", 8, MUTED, "middle"))
+    return cs
+
+
+def oob_tiered_svg(d: Dict[str, Any]) -> str:
+    """Tiered OOB: core MC-LAG pair, aggregation MC-LAG pairs, compute racks and network racks as endpoints."""
+    o = d["networks"]["oob"]
+    cl = d["cluster"]
+    groups = o["agg_groups"]
+    comp = [g for g in groups if g["kind"] == "compute"]
+    netw = [g for g in groups if g["kind"] == "network"]
+    items: List[Dict[str, Any]] = []
+    for kind, gs in (("compute", comp), ("network", netw)):
+        for gi in _pick(len(gs), 3):
+            if gi is None:
+                items.append({"kind": "gap", "w": 70, "more": len(gs) - 2})
+            else:
+                items.append({"kind": kind, "g": gs[gi], "w": 250})
+    gap = 18
+    Wd = max(1200, int(40 + sum(i["w"] for i in items) + gap * (len(items) - 1)))
+    out: List[str] = []
+    lines: List[str] = []
+    out.append(_t(20, 30, "Out-of-band management (tiered)", 18, weight="700"))
+    out.append(_t(20, 50, "%d compute racks + %d network racks · %d aggregation MC-LAG pair(s) · core MC-LAG pair · "
+                  "all uplinks dual-homed at 100G" % (cl["racks"], o["leaves"], o["aggs"] // 2), 12, MUTED))
+    # core pair
+    y_core, y_agg, y_rk = 90, 230, 360
+    cw = 300
+    core_c = _pair_box(out, lines, (Wd - cw) / 2.0, y_core, cw, "OOB core · %s x %d" % (o["core_model"], o["cores"]),
+                       "#be123c", ("Core 1", "Core 2"))
+    out.append(_t((Wd + cw) / 2.0 + 12, y_core + 19, "uplinks to DC management network / firewall (not in BOM)",
+                  9, MUTED))
+    x = 20.0
+    agg_col = {"compute": "#0f766e", "network": SVC_C}
+    for it in items:
+        w = it["w"]
+        if it["kind"] == "gap":
+            out.append(_t(x + w / 2, y_agg + 20, "…", 24, MUTED, "middle"))
+            out.append(_t(x + w / 2, y_agg + 40, "%d more" % it["more"], 9, MUTED, "middle"))
+            out.append(_t(x + w / 2, y_rk + 24, "…", 24, MUTED, "middle"))
+            x += w + gap
+            continue
+        g, col = it["g"], agg_col[it["kind"]]
+        model = o["agg_model"] if it["kind"] == "compute" else o["network_agg_model"]
+        head = "%s · %s" % (g["name"], "compute racks" if it["kind"] == "compute" else "network racks")
+        ac = _pair_box(out, lines, x, y_agg, w, head, col, ("Agg A", "Agg B"))
+        for a in ac:                                     # every agg: 1 x 100G to each core
+            for k, c in enumerate(core_c):
+                lines.append(_l(a, y_agg - 22, c, y_core + 30, (PORT_A, PORT_B)[k], 1.1, 0.45))
+        rs = g["racks"]
+        shown = rs[:4]
+        rw = 44.0
+        tot = len(shown) * (rw + 8) + (34 if len(rs) > len(shown) else 0)
+        rx0 = x + (w - tot) / 2.0
+        for k, rk in enumerate(shown):
+            rx = rx0 + k * (rw + 8)
+            if it["kind"] == "compute":
+                out.append(_r(rx, y_rk, rw, 60, "#e5e7eb", "#6b7280", 1, 3))
+                for t in range(5):
+                    out.append(_l(rx + 5, y_rk + 22 + t * 7, rx + rw - 5, y_rk + 22 + t * 7, "#9ca3af", 1))
+                out.append(_r(rx + 4, y_rk + 4, rw - 8, 12, "#ffffff", "#0f766e", 1.2, 2))
+                out.append(_t(rx + rw / 2, y_rk + 13, "OOB sw", 7, "#0f766e", "middle", "600"))
+            else:
+                out.append(_r(rx, y_rk, rw, 60, "#ede9fe", "#6d28d9", 1, 3))
+                for t in range(4):
+                    out.append(_r(rx + 5, y_rk + 22 + t * 9, rw - 10, 6, "#ffffff", "#a78bfa", 0.8, 1))
+                out.append(_r(rx + 4, y_rk + 4, rw - 8, 12, "#ffffff", SVC_C, 1.2, 2))
+                out.append(_t(rx + rw / 2, y_rk + 13, o["network_access_model"].replace("SSE-", ""), 7, SVC_C,
+                              "middle", "600"))
+            out.append(_t(rx + rw / 2, y_rk + 74, rk, 10, INK, "middle", "600"))
+            lines.append(_l(rx + rw / 2 - 5, y_rk, ac[0], y_agg + 30, PORT_A, 1.4, 0.8))
+            lines.append(_l(rx + rw / 2 + 5, y_rk, ac[1], y_agg + 30, PORT_B, 1.4, 0.8))
+        if len(rs) > len(shown):
+            out.append(_t(rx0 + tot - 16, y_rk + 34, "+%d" % (len(rs) - len(shown)), 10, MUTED, "middle"))
+        upl = o["compute_uplinks"] if it["kind"] == "compute" else o["network_uplinks"]
+        out.append(_t(x + w / 2, y_rk + 92, "%d %s racks" % (len(rs), it["kind"]), 9, MUTED, "middle"))
+        out.append(_t(x + w / 2, y_rk + 105, "%s each: 1 to Agg A, 1 to Agg B" % upl, 9, MUTED, "middle"))
+        x += w + gap
+    y_lg = y_rk + 136
+    lx = 20
+    for c, s_ in ((PORT_A, "to switch A / core 1"), (PORT_B, "to switch B / core 2")):
+        out.append(_l(lx, y_lg, lx + 26, y_lg, c, 3))
+        out.append(_t(lx + 32, y_lg + 4, s_, 11))
+        lx += 200
+    facts = [
+        "Compute racks: the OOB switch is %s; %d 1G ports per rack (BMCs, PDUs ...); uplinks %s dual-homed to an "
+        "aggregation MC-LAG pair." % ("built into the rack" if o.get("compute_access_supplied") else
+                                      o["compute_access_model"], o["per_rack_ports"], o["compute_uplinks"]),
+        "Network racks: one %s per rack for switch / server management ports; uplinks %s dual-homed to an "
+        "aggregation MC-LAG pair." % (o["network_access_model"], o["network_uplinks"]),
+        "Aggregation -> core: every aggregation switch has 1 x 100G to each core switch (dual-homed, MC-LAG); "
+        "%d MC-LAG peer link(s) x 100G per pair." % o.get("mclag_peer_links", 0),
+        "Switches: aggregation %d x %s (compute racks) + %d x %s (network racks); core %d x %s." % (
+            o.get("compute_aggs", 0), o["agg_model"], o.get("network_aggs", 0), o["network_agg_model"],
+            o["cores"], o["core_model"]),
+    ]
+    for i, f in enumerate(facts):
+        out.append(_t(20, y_lg + 26 + i * 18, f, 11, MUTED))
+    h = y_lg + 26 + len(facts) * 18 + 16
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
+            'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" '
+            'fill="#ffffff"/>%s%s</svg>') % (Wd, h, Wd, h, "".join(lines), "".join(out))
+
+
 def oob_svg(d: Dict[str, Any]) -> str:
     o = d["networks"]["oob"]
+    if o.get("scheme") == "tiered" and o.get("agg_groups"):
+        return oob_tiered_svg(d)
     if o.get("scheme") == "tiered":
         tiers = [{"n": o["cores"], "label": "OOB core", "prefix": "C"},
                  {"n": o["aggs"], "label": "OOB aggregation", "prefix": "A"},

@@ -113,6 +113,12 @@ def to_markdown(d: Dict[str, Any]) -> str:
             ["Scheme", o.get("scheme", "flat")]] +
             ([["Compute-rack access", "%d x %s" % (o["compute_access"], o["compute_access_model"])]]
              if o.get("scheme") == "tiered" else []) +
+            ([["Compute-rack uplinks", "%s per rack, dual-homed to an aggregation MC-LAG pair" % o["compute_uplinks"]],
+              ["Network-rack uplinks", "%s per %s, dual-homed to an aggregation MC-LAG pair" % (
+                  o["network_uplinks"], o["network_access_model"])],
+              ["Aggregation -> core", "1 x 100G to each core switch (core MC-LAG pair)"],
+              ["MC-LAG peer links", "%d x 100G per pair" % o["mclag_peer_links"]]]
+             if o.get("agg_groups") else []) +
             [["%s switches" % s["role"], "%s x%d" % (s["model"], s["qty"])] for s in o["switches"]] +
             [["Console servers", o["console_servers"]]]))
         L += [""] + ["- " + x for x in o["notes"]]

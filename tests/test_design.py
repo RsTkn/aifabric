@@ -603,8 +603,20 @@ class HeliosReference(unittest.TestCase):
             self.assertEqual((ib["access"], ib["aggs"], ib["cores"]), (53, 4, 2))
             o = d["networks"]["oob"]
             self.assertEqual(o["scheme"], "tiered")
-            self.assertEqual(self.sw(d, "oob", "oob-agg"), 6)             # SSE-F3648 for 140 compute racks
+            self.assertEqual(self.sw(d, "oob", "oob-agg"), 10)            # SSE-C4632SB: 140 racks x 2 x 100G
             self.assertEqual(self.sw(d, "oob", "oob-net-agg"), 6)
+            # rack OOB switch dual-homed at 100G to an agg MC-LAG pair; aggs dual-homed to the core pair
+            self.assertEqual((o["compute_uplinks"], o["network_uplinks"]), ("2 x 100G", "2 x 100G"))
+            tiers = {(l["tier"], l["speed"]): l["links"] for l in o["links"]}
+            self.assertEqual(tiers[("access-agg", 100)], 280)
+            self.assertEqual(sum(l["links"] for l in o["links"] if l["tier"] == "agg-core"), (10 + 6) * 2)
+            self.assertEqual(tiers[("mclag-peer", 100)], (8 + 1) * 2)
+            self.assertEqual(sum(len(g["racks"]) for g in o["agg_groups"] if g["kind"] == "compute"), 140)
+            self.assertTrue(all(len(g["racks"]) <= 28 for g in o["agg_groups"]))
+            svg = all_svgs(d)["oob"]
+            self.assertIn("R001", svg)
+            self.assertIn("NR01", svg)
+            self.assertIn("MC-LAG", svg)
             self.assertEqual(self.sw(d, "oob", "oob-core"), 2)
             self.assertEqual(o["leaves"], d["summary"]["network_racks"])  # one SSE-G3850 per network rack
             self.assertEqual(bom_prefix(d, "Rack-integrated OOB switch"), 140)
