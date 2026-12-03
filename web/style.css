@@ -34,7 +34,9 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { background: #f3f4f6; position: sticky; top: 0; }
-td.n { text-align: right; font-variant-numeric: tabular-nums; }
+th.n, td.n { text-align: right; font-variant-numeric: tabular-nums; }
+table.kv { table-layout: fixed; }
+table.kv th:first-child, table.kv td:first-child { width: 300px; }
 tr.sec td { background: #fafafa; font-weight: 600; }
 .pass { color: var(--ok); font-weight: 600; } .fail { color: var(--bad); font-weight: 600; }
 .svg svg { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 14px; }

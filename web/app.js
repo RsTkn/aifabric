@@ -140,7 +140,8 @@ async function download(fmtName) {
 }
 
 function table(headers, rows, numeric = []) {
-  return `<table><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows
+  const kv = headers.length === 2 && headers[0] === "Parameter";
+  return `<table${kv ? ' class="kv"' : ""}><thead><tr>${headers.map((h, i) => `<th${numeric.includes(i) ? ' class="n"' : ""}>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows
     .map((r) => (r.sec ? `<tr class="sec"><td colspan="${headers.length}">${esc(r.sec)}</td></tr>` :
       `<tr>${r.map((v, i) => `<td class="${numeric.includes(i) ? "n" : ""}">${typeof v === "number" ? fmt(v) : esc(v)}</td>`).join("")}</tr>`))
     .join("")}</tbody></table>`;
@@ -292,8 +293,8 @@ function render(d) {
   $$("#panes button[data-pm]").forEach((b) => (b.onclick = () => download(b.dataset.pm)));
   $$("#panes td").forEach((td) => {
     const t = td.textContent;
-    if (t === "PASS" || t === "yes") td.className = "pass";
-    if (t === "FAIL" || t.startsWith("no — ")) td.className = "fail";
+    if (t === "PASS" || t === "yes") td.classList.add("pass");
+    if (t === "FAIL" || t.startsWith("no — ")) td.classList.add("fail");
     if (t.startsWith("USE:")) {
       const model = t.slice(4);
       td.innerHTML = `<button type="button">Use ${esc(model)}</button>`;
