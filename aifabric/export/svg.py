@@ -395,6 +395,189 @@ def ethernet_svg(d: Dict[str, Any], name: str, title: str) -> str:
     return network_svg(title, tiers, foot)
 
 
+PORT_A, PORT_B, SPINE_C, SVC_C = "#2563eb", "#d97706", "#475569", "#7c3aed"
+
+
+def frontend_svg(d: Dict[str, Any], title: str) -> str:
+    """Front-end fabric: spines, dual-homed leaf pairs, and compute racks as endpoints.
+    Each rack's node port 1 goes to leaf A and port 2 to leaf B of its leaf pair."""
+    n = d["networks"]["frontend"]
+    lg = n.get("leaf_groups")
+    if not lg:
+        return ethernet_svg(d, "frontend", title)
+    cl = d["cluster"]
+    term = node_term(d)
+    dual = lg["group_size"] == 2
+    groups = lg["groups"]
+    comp = n["classes"][0]
+    svc = n.get("service_leaf_groups") or {}
+    border = int(n.get("border_leaves") or 0)
+
+    # ---- leaf-layer items: compute groups (first, ..., last) + border + service pairs
+    items: List[Dict[str, Any]] = []
+    for gi in _pick(len(groups), 4):
+        if gi is None:
+            items.append({"kind": "gap", "w": 70, "more": len(groups) - 3})
+            continue
+        g = groups[gi]
+        nr = len(g["racks"])
+        items.append({"kind": "compute", "g": g, "w": max(200, min(nr, 5) * 50 + 40)})
+    storage = [c for c in n["classes"][1:] if "storage" in c["name"].lower()]
+    other = [c for c in n["classes"][1:] if c not in storage]
+    for name, k in svc.items():
+        eps = storage if name == "storage" else other
+        items.append({"kind": "service", "name": name, "leaves": k, "w": 170,
+                      "eps": ", ".join("%d %s" % (c["count"], c["name"].lower()) for c in eps) or name})
+    if border:
+        items.append({"kind": "border", "leaves": border, "w": 170})
+    gap = 18
+    Wd = max(1200, int(40 + sum(i["w"] for i in items) + gap * (len(items) - 1)))
+    out: List[str] = []
+
+    # ---- title
+    out.append(_t(20, 30, title, 18, weight="700"))
+    scope = "leaf pairs per back-end SU" if n.get("leaf_scope") == "su" else "leaf ports filled across the cluster"
+    sub = "%s · %d compute leaf %s (%s) · %s" % (
+        d["summary"]["platform"], len(groups), "pairs" if dual else "leaves", n["leaf_model"], scope)
+    out.append(_t(20, 50, sub, 12, MUTED))
+
+    # ---- spine row
+    y_sp = 80
+    if n.get("spines"):
+        ns = n["spines"]
+        shown = _pick(ns, 10)
+        sw = min(64.0, (Wd - 300) / float(len(shown)) - 8)
+        x0 = (Wd - len(shown) * (sw + 8)) / 2.0
+        sp_x = []
+        out.append(_t(20, y_sp + 18, "Spine", 13, weight="600"))
+        out.append(_t(20, y_sp + 33, "x%d %s" % (ns, n["spine_model"]), 10, MUTED))
+        for k, si in enumerate(shown):
+            x = x0 + k * (sw + 8)
+            if si is None:
+                out.append(_t(x + sw / 2, y_sp + 20, "…", 16, MUTED, "middle"))
+                continue
+            out.append(_r(x, y_sp, sw, 28, FILL, SPINE_C, 1.5, 5))
+            out.append(_t(x + sw / 2, y_sp + 18, "S%d" % (si + 1), 10, INK, "middle"))
+            sp_x.append(x + sw / 2)
+        if n.get("superspines"):
+            out.append(_t(Wd - 20, y_sp - 8, "+ %d super-spines (3-tier)" % n["superspines"], 10, MUTED, "end"))
+    else:
+        sp_x = []
+        out.append(_t(20, y_sp + 18, "Collapsed leaf pair — no spine tier; uplinks go straight to the DC core.", 12, MUTED))
+
+    # ---- leaf layer + racks
+    y_lf = y_sp + 120
+    lf_h = 30
+    y_rk = y_lf + 120
+    x = 20.0
+    lines: List[str] = []
+    for it in items:
+        w = it["w"]
+        if it["kind"] == "gap":
+            out.append(_t(x + w / 2, y_lf + 20, "…", 24, MUTED, "middle"))
+            out.append(_t(x + w / 2, y_lf + 40, "%d more" % it["more"], 9, MUTED, "middle"))
+            out.append(_t(x + w / 2, y_rk + 20, "…", 24, MUTED, "middle"))
+            x += w + gap
+            continue
+        col = {"compute": "#0f766e", "service": SVC_C, "border": "#be123c"}[it["kind"]]
+        if it["kind"] == "compute":
+            g = it["g"]
+            head = "%s%s" % (g["name"], (" · SU %d" % g["su"]) if g.get("su") else "")
+        elif it["kind"] == "service":
+            head = "%s leaf pair%s" % (it["name"].capitalize(), "s" if it["leaves"] > 2 else "")
+        else:
+            head = "Border leaf pair%s" % ("s" if it["leaves"] > 2 else "")
+        out.append(_r(x, y_lf - 22, w, lf_h + 44, col, col, 1.2, 8, op=0.06))
+        out.append(_t(x + 8, y_lf - 8, head, 10, col, weight="700"))
+        nb = 2 if (dual or it["kind"] != "compute") else 1
+        bw = (w - 16 - 30 * (nb - 1)) / float(nb)
+        leaf_c = []
+        for b in range(nb):
+            bx = x + 8 + b * (bw + 30)
+            stroke = (PORT_A if b == 0 else PORT_B) if it["kind"] == "compute" and dual else col
+            out.append(_r(bx, y_lf, bw, lf_h, "#ffffff", stroke, 1.8, 4))
+            out.append(_t(bx + bw / 2, y_lf + 19, ("Leaf %s" % "AB"[b]) if nb == 2 else "Leaf", 10, INK, "middle", "600"))
+            leaf_c.append(bx + bw / 2)
+            for sx in (sp_x[:2] + sp_x[-1:] if len(sp_x) > 3 else sp_x):      # uplinks (sample)
+                lines.append(_l(bx + bw / 2, y_lf, sx, y_sp + 28, LINE, 0.8, 0.9))
+        if nb == 2:     # peer link / ESI pair
+            px = x + 8 + bw
+            out.append(_l(px, y_lf + lf_h / 2, px + 30, y_lf + lf_h / 2, col, 2, 1, "4 3"))
+            out.append(_t(x + w / 2, y_lf + lf_h + 14, "leaf pair · MLAG / EVPN-MH", 8, MUTED, "middle"))
+        # endpoints
+        if it["kind"] == "compute":
+            rs = it["g"]["racks"]
+            shown = rs[:5] if len(rs) <= 5 else rs[:4]
+            rw = 42.0
+            tot = len(shown) * (rw + 8) + (30 if len(rs) > len(shown) else 0)
+            rx0 = x + (w - tot) / 2.0
+            for k, rk in enumerate(shown):
+                rx = rx0 + k * (rw + 8)
+                out.append(_r(rx, y_rk, rw, 52, "#e5e7eb", "#6b7280", 1, 3))
+                for t in range(6):
+                    out.append(_l(rx + 5, y_rk + 8 + t * 6, rx + rw - 5, y_rk + 8 + t * 6, "#9ca3af", 1))
+                out.append(_t(rx + rw / 2, y_rk + 66, rk["rack"], 10, INK, "middle", "600"))
+                out.append(_t(rx + rw / 2, y_rk + 79, "%d %ss" % (rk["nodes"], term.split()[-1]), 8, MUTED, "middle"))
+                if dual:
+                    lines.append(_l(rx + rw / 2 - 5, y_rk, leaf_c[0], y_lf + lf_h, PORT_A, 1.4, 0.8))
+                    lines.append(_l(rx + rw / 2 + 5, y_rk, leaf_c[1], y_lf + lf_h, PORT_B, 1.4, 0.8))
+                else:
+                    lines.append(_l(rx + rw / 2, y_rk, leaf_c[0], y_lf + lf_h, PORT_A, 1.4, 0.8))
+            if len(rs) > len(shown):
+                out.append(_t(rx0 + tot - 14, y_rk + 30, "+%d" % (len(rs) - len(shown)), 10, MUTED, "middle"))
+            oth = it["g"].get("others") or {}
+            if rs:
+                out.append(_t(x + w / 2, y_rk + 96, "%d %ss · %d x %dG per leaf" % (
+                    it["g"]["nodes"], term, it["g"]["links_per_leaf"], comp["speed"]), 9, MUTED, "middle"))
+            if oth and rs:
+                out.append(_t(x + w / 2, y_rk + 110, "+ " + ", ".join("%d %s" % (v, k.lower()) for k, v in oth.items()),
+                              9, SVC_C, "middle"))
+            if not rs and oth:
+                bx_ = x + 10
+                out.append(_r(bx_, y_rk, w - 20, 40, "#ffffff", SVC_C, 1, 6, dash="4 3"))
+                out += _wrap(bx_ + 8, y_rk + 16, ", ".join("%d %s" % (v, k.lower()) for k, v in oth.items()), 30)
+                for lc in leaf_c:
+                    lines.append(_l(x + w / 2, y_rk, lc, y_lf + lf_h, SVC_C, 1.1, 0.6))
+        else:
+            label = it["eps"] if it["kind"] == "service" else "%d edge router%s" % (
+                n.get("edge_routers") or 0, "" if n.get("edge_routers") == 1 else "s") if n.get("edge_routers") \
+                else "DC core / edge (not in BOM)"
+            out.append(_r(x + 10, y_rk, w - 20, 40, "#ffffff", col, 1, 6, dash="4 3"))
+            out += _wrap(x + 18, y_rk + 16, label, 26)
+            for lc in leaf_c:
+                lines.append(_l(x + w / 2, y_rk, lc, y_lf + lf_h, col, 1.1, 0.6))
+        x += w + gap
+
+    # ---- legend
+    y_lg = y_rk + 130
+    legend = []
+    if dual:
+        legend.append((PORT_A, "Port 1 -> leaf A"))
+        legend.append((PORT_B, "Port 2 -> leaf B"))
+    legend.append((LINE, "Leaf uplinks to every spine (sample drawn)"))
+    lx = 20
+    for c, s in legend:
+        out.append(_l(lx, y_lg, lx + 26, y_lg, c, 3))
+        out.append(_t(lx + 32, y_lg + 4, s, 11))
+        lx += 60 + len(s) * 6
+    facts = []
+    if n.get("dual_homing"):
+        facts.append("Dual-homed: %s; %d %ss per leaf pair max." % (n["dual_homing"], lg["nodes_per_group_max"], term))
+    facts.append("Endpoints are compute racks (%d %ss/rack, %s). %s." % (
+        cl["nodes_per_rack"], term, comp.get("model", ""),
+        "Each back-end SU has its own leaf pairs; trays are spread evenly over them" if n.get("leaf_scope") == "su"
+        else "Leaf pairs are filled to capacity in rack order, so a rack can span two pairs"))
+    facts.append("Totals: %d compute + %d border + %d service leaves, %d spines; uplinks %d x %dG per leaf; "
+                 "oversubscription %s:1." % (n["leaves"], border, n.get("service_leaves", 0), n.get("spines") or 0,
+                                              n["up_per_leaf"], n["up_speed"], n["achieved_oversub"]))
+    for i, f in enumerate(facts):
+        out.append(_t(20, y_lg + 26 + i * 18, f, 11, MUTED))
+    h = y_lg + 26 + len(facts) * 18 + 16
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
+            'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" '
+            'fill="#ffffff"/>%s%s</svg>') % (Wd, h, Wd, h, "".join(lines), "".join(out))
+
+
 def oob_svg(d: Dict[str, Any]) -> str:
     o = d["networks"]["oob"]
     if o.get("scheme") == "tiered":
@@ -468,7 +651,7 @@ def all_svgs(d: Dict[str, Any]) -> Dict[str, str]:
     if nets["backend"].get("enabled"):
         out["backend"] = backend_svg(d)
     if nets["frontend"].get("enabled"):
-        out["frontend"] = ethernet_svg(d, "frontend", "Front-end / converged storage fabric")
+        out["frontend"] = frontend_svg(d, "Front-end / converged storage fabric")
     if nets["storage"].get("enabled") and nets["storage"].get("mode") == "dedicated":
         out["storage"] = ethernet_svg(d, "storage", "Dedicated storage fabric")
     if nets["oob"].get("enabled"):

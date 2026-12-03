@@ -59,10 +59,66 @@ class BackendSizing(unittest.TestCase):
         self.assertEqual((pl["endpoints"], pl["leaves"]), (576, 9))
         self.assertEqual(32 % pl["spines"], 0)
 
-    def test_single_switch_plane(self):
-        d = design(cluster={"platform": "hgx-h100", "gpus": 128})
+    def test_single_switch_plane_only_without_rail_optimization(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 128}, backend={"rail_optimized": False})
         pl = d["networks"]["backend"]["plane"]
         self.assertEqual((pl["tiers"], pl["leaves"], pl["spines"]), (1, 1, 0))
+
+    def test_rails_never_converged_small_cluster(self):
+        # 16 H100 nodes would fit one switch, but each of the 8 rails still gets its own leaf
+        d = design(cluster={"platform": "hgx-h100", "gpus": 128})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual((pl["tiers"], pl["leaves"], pl["rails_per_leaf"]), (2, 8, 1))
+        self.assertTrue(pl["spines"] > 0)
+        self.assertEqual(pl["leaf_down_links"], [16] * 8)
+        self.assertTrue(all(c["ok"] for c in d["checks"]))
+
+    def test_helios_frontend_dual_homed_salina(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 14}, backend={"planes": 4})
+        fe = d["networks"]["frontend"]
+        self.assertIn("port 1 -> leaf A, port 2 -> leaf B", fe["dual_homing"])
+        self.assertEqual(fe["leaf_groups"]["group_size"], 2)
+        self.assertTrue(all(c["ok"] for c in d["checks"]))
+
+    def test_helios_frontend_per_su_for_7_and_14_rack_su(self):
+        for planes, su_racks in ((4, 7), (8, 14)):
+            d = design(cluster={"platform": "mi450-helios", "racks": 140}, backend={"planes": planes})
+            fe = d["networks"]["frontend"]
+            self.assertEqual(d["networks"]["backend"]["su_racks"], su_racks)
+            self.assertEqual(fe["leaf_scope"], "su")
+            # 126 / 252 trays per SU spread evenly: 63 trays per leaf pair (Supermicro deck: 63 down per leaf)
+            self.assertEqual({g["nodes"] for g in fe["leaf_groups"]["groups"]}, {63})
+            self.assertEqual(fe["leaves"], 80)
+
+    def test_helios_frontend_fills_ports_for_3_rack_su(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 8}, backend={"planes": 2})
+        fe = d["networks"]["frontend"]
+        self.assertEqual(d["networks"]["backend"]["su_racks"], 3)
+        self.assertEqual(fe["leaf_scope"], "cluster")
+        gs = fe["leaf_groups"]["groups"]
+        cap = fe["leaf_groups"]["nodes_per_group_max"]
+        self.assertEqual([g["nodes"] for g in gs], [cap, cap, 144 - 2 * cap])     # filled in order
+        self.assertEqual(sum(g["nodes"] for g in gs), 144)
+        svg = all_svgs(d)["frontend"]
+        self.assertIn("R001", svg)
+        self.assertIn("Leaf B", svg)
+
+    def test_helios_small_cluster_one_leaf_per_rail(self):
+        # 2 Helios racks, 4 planes: 36 trays per rail per plane fit one leaf, still 4 rail leaves per plane
+        d = design(cluster={"platform": "mi450-helios", "racks": 2}, backend={"planes": 4})
+        be = d["networks"]["backend"]
+        pl = be["plane"]
+        self.assertEqual((pl["leaves"], pl["rails_per_leaf"], be["rack_rail_plane_links"]), (4, 1, 18))
+        self.assertEqual(pl["leaf_down_links"], [36] * 4)
+        self.assertTrue(all(c["ok"] for c in d["checks"]))
+        # port map: no leaf carries legs of two rails
+        from aifabric.portmap import BackendPortMap, NIC_COLS
+        ri, li = NIC_COLS.index("rail"), NIC_COLS.index("leaf")
+        rails_on_leaf = {}
+        for row in BackendPortMap(d).nic_rows():
+            rails_on_leaf.setdefault(row[li], set()).add(row[ri])
+        self.assertEqual(len(rails_on_leaf), 16)                    # 4 rails x 4 planes
+        self.assertTrue(all(len(v) == 1 for v in rails_on_leaf.values()))
 
     def test_three_tier(self):
         d = design(cluster={"platform": "hgx-h100", "gpus": 16384})

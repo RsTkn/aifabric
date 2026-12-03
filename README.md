@@ -18,7 +18,7 @@ It covers five networks:
 
 | Network | What it sizes |
 |---|---|
-| Back-end (scale-out) | Rail-optimized leaf/spine per plane; 1-, 2- or 3-tier; multiplane; breakout-aware radix; shuffle cassettes or shuffler trunk cables |
+| Back-end (scale-out) | Rail-optimized leaf/spine per plane (rails are never converged: every rail has its own leaf even in small clusters; spines join the rails); 1-, 2- or 3-tier; multiplane; breakout-aware radix; shuffle cassettes or shuffler trunk cables |
 | Front-end | Dual-homed leaf pairs (cluster-wide or per back-end SU), spines, border leaves, optional dedicated storage / control leaf pairs and edge-router links; storage can be converged onto it |
 | Storage | Optional dedicated leaf/spine fabric |
 | OOB | **flat**: 1G leaves in compute racks + one aggregation pair; **tiered**: rack-integrated access per compute rack, one access switch per network rack, aggregation pairs and an OOB core pair; console servers |

@@ -167,6 +167,7 @@ function render(d) {
       ["Plane design", be.plane_desc],
       ["Scalable unit (SU)", `${be.su_nodes} nodes = ${be.su_racks} racks = ${be.su_gpus} GPUs`],
       ["Endpoint speed / rails per plane", `${be.endpoint_speed}G / ${be.rails_per_plane}`],
+      ["Per rack, per rail, per plane", `${be.rack_rail_plane_links} x ${be.endpoint_speed}G (${be.rails_per_plane} rails)`],
       ["Uplinks", be.uplinks], ["Max GPUs at 2 tiers (this option)", be.max_gpus_2tier],
       ["Endpoints", `${fmt(be.endpoints_total)} total, ${fmt(be.endpoints_per_plane)} per plane`],
       ["Tiers", pl.tiers], ["Leaf (per plane)", `${pl.leaf_model} x ${pl.leaves}`],
@@ -203,7 +204,13 @@ function render(d) {
         ["Spines", x.spines ? `${x.spine_model} x ${x.spines}` : "collapsed pair"],
         ["Super-spines", x.superspines ? `${x.spine_model} x ${x.superspines}` : "—"],
         ["Leaf uplinks", `${x.up_per_leaf} x ${x.up_speed}G`], ["Achieved oversubscription", `${x.achieved_oversub}:1`],
-      ]) + notes(x.notes);
+        ...(x.dual_homing ? [["Homing", `dual-homed — ${x.dual_homing}`]] : []),
+        ...(x.leaf_scope ? [["Leaf scope", x.leaf_scope === "su" ? "leaf pairs per back-end SU" : "leaf ports filled across the cluster"]] : []),
+      ]) + (x.leaf_groups ? `<h3>Racks → compute leaf ${x.leaf_groups.group_size === 2 ? "pairs" : "groups"}</h3>` +
+        table([x.leaf_groups.group_size === 2 ? "Leaf pair" : "Leaf", "SU", "Racks (nodes)", "Nodes", "Links per leaf", "Also on this pair"],
+          x.leaf_groups.groups.map((g) => [g.name, g.su || "—", g.racks.map((r) => `${r.rack} (${r.nodes})`).join(", ") || "—",
+            g.nodes, `${g.links_per_leaf} / ${x.leaf_groups.links_per_leaf_max}`,
+            Object.entries(g.others || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "—"]), [3]) : "") + notes(x.notes);
   }
   const swTable = (x) => table(["Role", "Model", "Qty"], x.switches.map((s) => [s.role, s.model, s.qty]), [2]);
   if (n.oob.enabled) {

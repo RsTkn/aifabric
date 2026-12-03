@@ -169,7 +169,10 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
     links: List[Dict[str, Any]] = []
 
     # ---- single switch -----------------------------------------------------
-    if E <= eff_ports(leaf, speed):
+    # Rails are never converged in a rail-optimized back end: with more than one rail per plane every rail gets
+    # its own leaf (even when one switch would have the ports), so a single-switch plane only exists for 1 rail
+    # or when rail optimization is turned off.
+    if E <= eff_ports(leaf, speed) and (rails == 1 or not rail_optimized):
         g = leaf.group("down") or leaf.uniform
         f = g.split_factor(speed)
         sw_e = switch_end(leaf, g, speed, "leaf")
@@ -192,17 +195,13 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
     # ---- leaf layout -----------------------------------------------------------
     if rail_optimized:
         if nodes < dmax:
+            # small plane: still one leaf per rail (rails are not converged), leaves only partly filled
             rpl = 1
-            for cand in range(rails, 0, -1):
-                if rails % cand == 0 and cand * nodes <= dmax:
-                    rpl = cand
-                    break
             su_nodes, num_su = nodes, 1
-            leaves = rails // rpl
-            per_leaf = [nodes * rpl] * leaves
-            if rpl > 1:
-                notes.append(f"Small plane: {rpl} rails share each leaf ({nodes} nodes x {rpl} rails = "
-                             f"{nodes * rpl} links per leaf).")
+            leaves = rails
+            per_leaf = [nodes] * leaves
+            notes.append(f"Small plane: one leaf per rail ({rails} leaves, {nodes} of {dmax} downlinks used each); "
+                         f"rails are never converged onto a shared leaf, spines join the rails.")
         else:
             rpl = 1
             su_nodes = su_nodes_for(dmax, nodes_per_rack, su_cfg or {})

@@ -46,6 +46,7 @@ def to_markdown(d: Dict[str, Any]) -> str:
                                                                     be["su_gpus"])],
             ["Endpoint speed per plane", "%dG" % be["endpoint_speed"]],
             ["Rails per plane", be["rails_per_plane"]],
+            ["Per rack, per rail, per plane", "%d x %dG" % (be["rack_rail_plane_links"], be["endpoint_speed"])],
             ["Uplinks", be["uplinks"]],
             ["Max GPUs at 2 tiers (this option)", "{:,}".format(be["max_gpus_2tier"])],
             ["Endpoints", "%d total, %d per plane" % (be["endpoints_total"], be["endpoints_per_plane"])],
@@ -97,6 +98,9 @@ def to_markdown(d: Dict[str, Any]) -> str:
             ["Super-spines", "%s x%d" % (n["spine_model"], n["superspines"]) if n.get("superspines") else "—"],
             ["Leaf uplinks", "%d x %dG" % (n["up_per_leaf"], n["up_speed"])],
             ["Achieved oversubscription", "%s:1" % n["achieved_oversub"]],
+        ] + ([["Homing", "dual-homed — %s" % n["dual_homing"]]] if n.get("dual_homing") else []) + (
+            [["Leaf scope", "leaf pairs per back-end SU" if n["leaf_scope"] == "su"
+              else "leaf ports filled across the cluster"]] if n.get("leaf_scope") else []) + [
         ]))
         L += [""] + ["- " + x for x in n["notes"]]
 

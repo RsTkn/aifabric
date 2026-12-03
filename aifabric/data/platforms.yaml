@@ -179,7 +179,7 @@ platforms:
     #   2 planes = 2 groups x 800G, 4 = 2 x 2x400G, 8 = 2 x 4x200G  (SU 3 / 7 / 14 racks on TH6)
     backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], plane_options: [2, 4, 8], nic_groups: 2, cage_map: paired, model: "Pensando Vulcano 800G x2 (2 x 800G on one 1.6T OSFP)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
-    # Salina DPU per tray: 2 x 400G (OSFP112) north/south — port 1 storage, port 2 management / control / in-band IO
+    # Salina DPU per tray: 2 x 400G (OSFP112) north/south, dual-homed — port 1 -> leaf A, port 2 -> leaf B of a leaf pair
     frontend_nic: {count: 2, speed: 400, cage: OSFP, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (OSFP112)"}
     oob_ports_per_node: 1
     oob_ports_per_rack: 0           # rack-integrated OOB switch serves the 18 tray BMCs (18 x 1G)
@@ -187,7 +187,7 @@ platforms:
     # Supermicro Helios reference architecture (140-rack, 4-plane, SSE-T8264S): applied before the user's input
     config_defaults:
       backend: {shuffle_form: trunk}
-      frontend: {leaf: SSE-T8164, spine: SSE-T8164, leaf_scope: su, service_leaves: dedicated,
+      frontend: {leaf: SSE-T8164, spine: SSE-T8164, leaf_scope: auto, dual_homed: true, service_leaves: dedicated,
                  edge_routers: 2, edge_links_per_border: 1}
       oob: {scheme: tiered}
       inband: {enabled: true}

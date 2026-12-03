@@ -97,7 +97,7 @@
       </div>
       <div class="row">
         <label>Leaf placement
-          <select name="frontend.leaf_scope"><option value="cluster">fewest leaves (cluster-wide)</option><option value="su">per back-end SU (in SU racks)</option></select></label>
+          <select name="frontend.leaf_scope"><option value="auto">auto (per SU for 7/14-rack SUs, else fill ports)</option><option value="cluster">fewest leaves (cluster-wide)</option><option value="su">per back-end SU (in SU racks)</option></select></label>
         <label>Storage / control nodes
           <select name="frontend.service_leaves"><option value="shared">on compute leaves</option><option value="dedicated">dedicated leaf pairs</option></select></label>
       </div>

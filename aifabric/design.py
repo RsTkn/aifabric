@@ -33,7 +33,7 @@ DEFAULTS: Dict[str, Any] = {
     # scalable unit: align = rack (round SU down to whole racks) | node; racks_per_su forces a size
     "su": {"align": "rack", "racks_per_su": None},
     # leaf_scope: cluster (pack endpoints onto the fewest leaves) | su (front-end leaves per back-end SU, racked
-    #   with the SU's back-end leaves). service_leaves: shared (storage / control nodes on compute leaves) |
+    #   with the SU's back-end leaves) | auto (su for rack-scale SUs of 7+ racks, else cluster). service_leaves: shared (storage / control nodes on compute leaves) |
     #   dedicated (their own leaf pairs). edge_routers: external routers on the border leaves (links in the BOM).
     "frontend": {"enabled": True, "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
                  "dual_homed": True, "nic_media": "dr", "fabric_media": "dr", "border_leaves": 2,
@@ -460,6 +460,8 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
             "su_gpus": best["su_nodes"] * cl["gpus_per_node"],
             "switch_options": switch_comparison(cfg, cat, cl, best),
             "rails_per_plane": best["rails_per_plane"], "nic": nic, "endpoint_speed": best["endpoint_speed"],
+            # links one rack puts on one rail of one plane (Helios 4 planes: 18 x 400G)
+            "rack_rail_plane_links": cl["nodes_per_rack"] * plane["endpoints"] // cl["nodes"] // best["rails_per_plane"],
             "oversub_requested": float(b["oversubscription"]),
             "endpoints_total": E, "endpoints_per_plane": plane["endpoints"],
             "bandwidth_tbps": E * int(nic["speed"]) / 1000.0, "plane": plane,
@@ -494,11 +496,18 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
     oversub = float(f["oversubscription"])
     dual = bool(f["dual_homed"])
 
-    # front-end leaves per back-end scalable unit (racked with that SU's back-end leaves)
+    # leaf scope: cluster = fill leaf ports across the whole cluster; su = front-end leaves per back-end SU
+    # (racked with that SU's back-end leaves); auto = su for rack-scale SUs of 7+ racks (7 / 14-rack SUs),
+    # cluster for small SUs (3 racks) where per-SU leaves would sit mostly empty.
+    scope_cfg = str(f.get("leaf_scope") or "cluster").lower()
+    be_on = bool(be and be.get("enabled"))
+    su_racks = float(be.get("su_racks") or 0) if be_on else 0.0
+    scope = scope_cfg
+    if scope_cfg == "auto":
+        scope = "su" if (be_on and p.get("rack_scale") and su_racks >= 7) else "cluster"
+    dl = leaf_plan(leaf, int(compute["speed"]), oversub)["down_links_max"]
     per_su = None
-    if str(f.get("leaf_scope") or "cluster").lower() == "su" and be and be.get("enabled") \
-            and be["plane"]["num_su"] > 1:
-        dl = leaf_plan(leaf, int(compute["speed"]), oversub)["down_links_max"]
+    if scope == "su" and be_on and be["plane"]["num_su"] > 1:
         su_n = be["su_nodes"]
         per_su = []
         for i in range(be["plane"]["num_su"]):
@@ -529,6 +538,21 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
                           "%d SU(s) -> %d compute leaves, %.1f of %d downlink ports used per leaf on average." % (
                               per_su[0], len(per_su), sum(per_su), r["leaf_down_ports_used_avg"],
                               r["leaf_down_ports"]))
+    r["leaf_scope"] = "su" if per_su else "cluster"
+    if scope_cfg == "auto":
+        r["notes"].append(
+            "Leaf scope (auto): %s — back-end SU is %g racks." % (
+                "front-end leaves per SU" if per_su else "leaf ports filled across the cluster, SUs ignored",
+                su_racks) if be_on else "Leaf scope (auto): leaf ports filled across the cluster.")
+    r["leaf_groups"] = _frontend_leaf_groups(cl, classes, dual, dl, r["leaves"], per_su,
+                                             be["su_nodes"] if per_su else 0)
+    if dual and compute["ports"] >= 2:
+        r["dual_homing"] = "%d x %dG per %s: port 1 -> leaf A, port 2 -> leaf B of a leaf pair" % (
+            compute["ports"], compute["speed"], p.get("node_term", "node"))
+        r["notes"].append("Dual-homed: each %s's %s (%d x %dG) lands port 1 on leaf A and port 2 on leaf B of "
+                          "the same leaf pair (EVPN multihoming / MLAG); %d %ss per leaf pair." % (
+                              p.get("node_term", "node"), compute["model"], compute["ports"], compute["speed"],
+                              dl // max(compute["ports"] // 2, 1), p.get("node_term", "node")))
     r["service_leaf_groups"] = dict(service)
     if service:
         r["notes"].append("Dedicated service leaf pairs: %s." % ", ".join(
@@ -558,6 +582,59 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
     _switch_inventory("frontend", "super-spine", r["spine_model"], r.get("superspines", 0), inv)
     r["switches"] = inv
     return r
+
+
+def _frontend_leaf_groups(cl, classes, dual: bool, dl: int, leaves: int, per_su, su_nodes: int):
+    """Which racks / nodes land on each compute leaf group (a leaf pair when dual-homed, else one leaf).
+    Nodes fill a group's downlinks before the next group starts (per SU when per_su is set). Endpoints that
+    share the compute leaves (head / storage nodes without dedicated service leaves) take the ports left over."""
+    compute = classes[0]
+    gsize = 2 if dual else 1
+    per_node = max(compute["ports"] // gsize, 1)          # links one node puts on each leaf of its group
+    cap = max(dl // per_node, 1)                          # nodes per group
+    npr = cl["nodes_per_rack"]
+    blocks = []                                           # (su, first node, node count, groups)
+    if per_su:
+        for i, k in enumerate(per_su):
+            n0 = i * su_nodes
+            blocks.append((i + 1, n0, min(su_nodes, cl["nodes"] - n0), max(k // gsize, 1)))
+    else:
+        blocks.append((None, 0, cl["nodes"], max(leaves // gsize, 1)))
+    groups = []
+    for su, n0, cnt, ng in blocks:
+        first = len(groups)
+        for g in range(ng):
+            groups.append({"name": "FE-%s%02d" % ("LP" if dual else "L", len(groups) + 1), "su": su,
+                           "leaves": gsize, "nodes": 0, "racks": []})
+        # per SU: spread the SU's nodes evenly over its groups (e.g. 126 trays -> 63 + 63);
+        # cluster-wide: fill each group to capacity before the next
+        step = ceil_div(cnt, ng) if su is not None else cap
+        for j in range(cnt):
+            g = groups[min(first + j // step, first + ng - 1)]
+            rk = "R%03d" % ((n0 + j) // npr + 1)
+            if g["racks"] and g["racks"][-1]["rack"] == rk:
+                g["racks"][-1]["nodes"] += 1
+            else:
+                g["racks"].append({"rack": rk, "nodes": 1})
+            g["nodes"] += 1
+    fc = int(compute.get("_split") or 1)
+    ports_max = dl / float(fc)                            # native downlink ports per leaf
+    for g in groups:
+        g["links_per_leaf"] = g["nodes"] * per_node
+        g["ports_used"] = g["links_per_leaf"] / float(fc)
+        g["others"] = {}
+    for c in classes[1:]:
+        if c.get("_service") or not c.get("count") or not c.get("ports"):
+            continue
+        need = max(int(c["ports"]) // gsize, 1) / float(c.get("_split") or 1)
+        for _ in range(int(c["count"])):
+            g = next((x for x in groups if x["ports_used"] + need <= ports_max + 1e-9), groups[-1])
+            g["ports_used"] += need
+            g["others"][c["name"]] = g["others"].get(c["name"], 0) + 1
+    for g in groups:
+        g["ports_used"] = round(g["ports_used"], 2)
+    return {"group_size": gsize, "nodes_per_group_max": cap, "links_per_leaf_max": dl, "ports_max": ports_max,
+            "groups": groups}
 
 
 def design_storage(cfg, cat, cl) -> Dict[str, Any]:
@@ -982,6 +1059,19 @@ def validate(cl, nets, bom) -> List[Dict[str, Any]]:
             chk("%s leaves within downlink radix" % name,
                 n["leaf_down_ports_used_avg"] <= n["leaf_down_ports"],
                 "%.1f of %d ports avg per leaf" % (n["leaf_down_ports_used_avg"], n["leaf_down_ports"]))
+    fe = nets.get("frontend", {})
+    if fe.get("enabled") and fe.get("leaf_groups"):
+        lg_ = fe["leaf_groups"]
+        mapped = sum(g["nodes"] for g in lg_["groups"])
+        worst = max(g["links_per_leaf"] for g in lg_["groups"])
+        worst_ports = max(g.get("ports_used", 0) for g in lg_["groups"])
+        chk("front-end: every %s on one leaf %s, within leaf radix" % (
+                cl["platform"].get("node_term", "node"), "pair" if lg_["group_size"] == 2 else "group"),
+            mapped == cl["nodes"] and worst <= lg_["links_per_leaf_max"]
+            and worst_ports <= lg_.get("ports_max", worst_ports) + 1e-9,
+            "%d of %d mapped to %d leaf %s; max %d of %d links per leaf" % (
+                mapped, cl["nodes"], len(lg_["groups"]), "pairs" if lg_["group_size"] == 2 else "groups",
+                worst, lg_["links_per_leaf_max"]))
     for lg in [l for n in nets.values() for l in n.get("links", [])]:
         if lg["a"]["kind"] == "switch" and lg["b"]["kind"] == "switch":
             ok = lg["a_ports"] * lg["a"]["split"] >= lg["links"] and lg["b_ports"] * lg["b"]["split"] >= lg["links"]

@@ -165,7 +165,7 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
         rows = [["Planes", be["planes"]], ["Plane design", be["plane_desc"]],
                 ["SU nodes / racks / GPUs", "%d / %s / %d" % (be["su_nodes"], "{:g}".format(be["su_racks"]), be["su_gpus"])],
                 ["Endpoint speed per plane (G)", be["endpoint_speed"]], ["Uplinks", be["uplinks"]],
-                ["Max GPUs at 2 tiers", be["max_gpus_2tier"]], ["Rails per plane", be["rails_per_plane"]],
+                ["Max GPUs at 2 tiers", be["max_gpus_2tier"]], ["Rails per plane", be["rails_per_plane"]], ["Per rack, per rail, per plane", "%d x %dG" % (be["rack_rail_plane_links"], be["endpoint_speed"])],
                 ["NIC", "%s (%dx%dG)" % (be["nic"].get("model"), be["nic"]["count"], be["nic"]["speed"])],
                 ["Endpoints total", be["endpoints_total"]], ["Endpoints per plane", be["endpoints_per_plane"]],
                 ["Tiers", pl["tiers"]], ["Leaf model", pl["leaf_model"]], ["Leaves per plane", pl["leaves"]],
