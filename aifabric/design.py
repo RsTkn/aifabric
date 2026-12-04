@@ -49,15 +49,19 @@ DEFAULTS: Dict[str, Any] = {
     # scheme: flat (OOB leaves in compute racks + one aggregation pair) | tiered (rack-integrated access in
     #   compute racks -> compute aggregation pairs; one access switch per network rack -> network aggregation
     #   pairs; both into an OOB core pair)
-    "oob": {"enabled": True, "scheme": "flat", "leaf": "SSE-G3748", "agg": "SSE-F3648", "reserve_ports_per_leaf": 4,
+    "oob": {"enabled": True, "scheme": "tiered", "leaf": "SSE-G3748", "agg": "SSE-F3648", "reserve_ports_per_leaf": 4,
             "max_racks_per_leaf": 4, "uplinks_per_leaf": 2, "uplink_media": "sr",
             "console_servers": True,
-            "compute_access": "Rack-integrated OOB switch (supplied with the compute rack)",
+            # compute_access: auto -> rack-integrated OOB switch on rack-scale systems (GB200/GB300 NVL72,
+            # Vera Rubin NVL144, Helios), else one SSE-G3850 per compute rack (HGX / OAM servers); or name one
+            "compute_access": "auto",
             # tiered: rack OOB switch dual-homed (1 x 100G to each switch of an aggregation MC-LAG pair);
             # aggregation dual-homed to the core MC-LAG pair (1 x 100G to each core); peer links per pair
             "compute_access_uplinks": 2, "compute_access_speed": 100, "compute_agg": "SSE-C4632SB",
             "network_access": "SSE-G3850", "network_access_per_rack": 1, "network_access_uplinks": 2,
-            "network_agg": "SSE-C4632SB", "core": "SSE-C4632SB", "core_count": 2,
+            # more aggregation switches than the core pair has ports -> a distribution tier of MC-LAG pairs
+            # (dist model, default the aggregation model) between aggregation and core, all dual-homed at 100G
+            "network_agg": "SSE-C4632SB", "core": "SSE-C4632SB", "core_count": 2, "dist": None,
             "mclag_peer_links": 2, "peer_link_media": "dac"},
     # in-band management: per-node 1/10G ports -> access (packed) -> aggregation pairs -> core pair
     "inband": {"enabled": False, "access": "SSE-F3648", "reserve_ports_per_access": 0, "uplinks_per_access": 2,
@@ -761,6 +765,9 @@ def _oob_groups(items: List[str], per_pair: int, prefix: str, start: int) -> Lis
     return out
 
 
+INTEGRATED_OOB = "Rack-integrated OOB switch (supplied with the compute rack)"
+
+
 def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, extra_nodes: int,
                        net_racks: int) -> Dict[str, Any]:
     o = cfg["oob"]
@@ -771,8 +778,15 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
     peer_media = o.get("peer_link_media", "dac")
     core = cat.switch(o["core"])
     # compute racks: rack-integrated access switch (or a catalog switch) per rack, dual-homed to an agg pair
-    ca_name = o["compute_access"]
+    ca_name = str(o.get("compute_access") or "auto")
+    if ca_name.lower() == "auto":
+        ca_name = INTEGRATED_OOB if p.get("rack_scale") else "SSE-G3850"
     ca_sw = cat.switches.get(cat.aliases.get(ca_name, ca_name))
+    per_rack = cl["nodes_per_rack"] * int(p["oob_ports_per_node"]) + int(p["oob_ports_per_rack"])
+    ca_per_rack = 1
+    if ca_sw:
+        ca_dg = ca_sw.group("down") or ca_sw.uniform
+        ca_per_rack = max(ceil_div(per_rack, ca_dg.count), 1)
     cupl, cspd = int(o.get("compute_access_uplinks") or 2), int(o.get("compute_access_speed") or 100)
     cagg = cat.switch(o["compute_agg"])
     cagg_dg = cagg.group("down") or cagg.uniform
@@ -780,9 +794,9 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
         raise DesignError("OOB: %s downlinks (%dG) cannot take %dG compute-rack OOB uplinks; pick a 100G "
                           "aggregation switch (e.g. SSE-C4632SB)." % (cagg.model, cagg_dg.speed, cspd))
     cagg_down = _mgmt_down_ports(cagg, cores, peer)
-    c_links = cl["racks"] * cupl
+    n_ca = cl["racks"] * ca_per_rack
+    c_links = n_ca * cupl
     caggs = _agg_pairs(c_links, cagg_down)
-    per_rack = cl["nodes_per_rack"] * int(p["oob_ports_per_node"]) + int(p["oob_ports_per_rack"])
     # network racks: one access switch per rack (more if the rack's switches need more ports), dual-homed
     na = cat.switch(o["network_access"])
     na_dg, na_ug = na.group("down") or na.uniform, na.group("up") or na.uniform
@@ -792,14 +806,24 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
     console = net_racks if o.get("console_servers") else 0
     infra = data_switches + storage_nodes + extra_nodes + console
     n_na = max(net_racks * int(o.get("network_access_per_rack") or 1), 1)
+    core_down = _mgmt_down_ports(core, 0, peer)
+    dist = cat.switch(o.get("dist") or cagg.model)
+    dist_down = _mgmt_down_ports(dist, cores, peer)
+
+    def _dists(naggs_):
+        # aggregation switches beyond the core pair's ports -> distribution MC-LAG pairs (1 x 100G to each of a pair)
+        tot = caggs + naggs_
+        return 0 if tot <= core_down else _agg_pairs(tot * 2, dist_down)
+
     for _ in range(3):
         naggs = _agg_pairs(n_na * nupl, nagg_down)
-        mgmt_ports = infra + caggs + naggs + cores + n_na
+        mgmt_ports = infra + caggs + naggs + _dists(naggs) + cores + n_na
         n_na = max(n_na, ceil_div(mgmt_ports, na_dg.count - int(o.get("reserve_ports_per_leaf") or 0)))
     naggs = _agg_pairs(n_na * nupl, nagg_down)
-    mgmt_ports = infra + caggs + naggs + cores + n_na
-    core_down = _mgmt_down_ports(core, 0, peer)
-    pairs = (caggs + naggs) // 2 + (1 if cores >= 2 else 0)
+    dists = _dists(naggs)
+    mgmt_ports = infra + caggs + naggs + dists + cores + n_na
+    pairs = (caggs + naggs + dists) // 2 + (1 if cores >= 2 else 0)
+    up_sw = dist if dists else core                  # what the aggregation switches dual-home to
     ca_end = (switch_end(ca_sw, ca_sw.group("up") or ca_sw.uniform, cspd, "oob-access") if ca_sw else
               _dev_end(ca_name, "compute-rack OOB access", "QSFP28" if cspd >= 100 else "SFP28", cspd,
                        25 if cspd in (25, 100) else cspd))
@@ -811,9 +835,18 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
         link_group("oob", "leaf-agg", n_na * nupl, na_ug.speed, switch_end(na, na_ug, na_ug.speed, "oob-leaf"),
                    switch_end(nagg, nagg.group("down") or nagg.uniform, na_ug.speed, "oob-agg"), media,
                    n_na * nupl, n_na * nupl, note="network racks (dual-homed, MC-LAG)"),
-        _mgmt_core_links("oob", "agg-core", caggs, cagg, core, cores, media),
-        _mgmt_core_links("oob", "agg-core", naggs, nagg, core, cores, media),
+        _mgmt_core_links("oob", "agg-dist" if dists else "agg-core", caggs, cagg, up_sw, 2 if dists else cores,
+                         media),
+        _mgmt_core_links("oob", "agg-dist" if dists else "agg-core", naggs, nagg, up_sw, 2 if dists else cores,
+                         media),
     ]
+    if dists:
+        links.append(_mgmt_core_links("oob", "dist-core", dists, dist, core, cores, media))
+    if ca_sw:
+        links.insert(1, link_group("oob", "device-leaf", cl["racks"] * per_rack, 1,
+                                   _dev_end("BMC/mgmt port", "device", "RJ45", 1, 1),
+                                   switch_end(ca_sw, ca_dg, 1, "oob-access"), "copper", cl["racks"] * per_rack,
+                                   cl["racks"] * per_rack, note="compute racks"))
     if peer and pairs:
         pg = core.group("down") or core.uniform
         pe = switch_end(core, pg, 100, "oob-agg/core")
@@ -821,24 +854,28 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
                                 pairs * peer, pairs * peer, note="MC-LAG peer links"))
     inv: List[Dict[str, Any]] = []
     if ca_sw:
-        _switch_inventory("oob", "oob-access", ca_sw.model, cl["racks"], inv)
+        _switch_inventory("oob", "oob-access", ca_sw.model, n_ca, inv)
     _switch_inventory("oob", "oob-agg", cagg.model, caggs, inv)
     _switch_inventory("oob", "oob-leaf", na.model, n_na, inv)
     _switch_inventory("oob", "oob-net-agg", nagg.model, naggs, inv)
+    if dists:
+        _switch_inventory("oob", "oob-dist", dist.model, dists, inv)
     _switch_inventory("oob", "oob-core", core.model, cores, inv)
 
     # which racks hang off which aggregation pair (each rack: 1 uplink to agg A, 1 to agg B)
     c_per_pair = max(cagg_down // max(cupl // 2, 1), 1)
     n_per_pair = max(nagg_down // max(nupl // 2, 1), 1)
     racks_c = ["R%03d" % (i + 1) for i in range(cl["racks"])]
+    c_per_pair = max(c_per_pair // ca_per_rack, 1)                 # racks per pair (all of a rack's switches)
     racks_n = ["NR%02d" % (i + 1) for i in range(n_na)]
     agg_groups = [dict(g, kind="compute") for g in _oob_groups(racks_c, c_per_pair, "OOB-AGG-P", 1)]
     agg_groups += [dict(g, kind="network") for g in _oob_groups(racks_n, n_per_pair, "OOB-AGG-P",
                                                                  len(agg_groups) + 1)]
     integrated = not ca_sw
-    notes = ["Compute racks: %d x %s (%d OOB ports per rack). Each rack OOB switch is dual-homed with %d x %dG, "
-             "one to each switch of an aggregation MC-LAG pair (%d x %s, %d pair(s), up to %d racks per pair)." % (
-                 cl["racks"], ca_name, per_rack, cupl, cspd, caggs, cagg.model, caggs // 2, c_per_pair),
+    notes = ["Compute racks: %d x %s (%d per rack, %d OOB ports per rack). Each rack OOB switch is dual-homed "
+             "with %d x %dG, one to each switch of an aggregation MC-LAG pair (%d x %s, %d pair(s), up to %d racks "
+             "per pair)." % (n_ca, ca_name, ca_per_rack, per_rack, cupl, cspd, caggs, cagg.model, caggs // 2,
+                             c_per_pair),
              "Network racks: %d x %s (%d per network rack, %d network racks) serving %d switch/server management "
              "ports, each dual-homed with %d x %dG to an aggregation MC-LAG pair (%d x %s)." % (
                  n_na, na.model, int(o.get("network_access_per_rack") or 1), net_racks, mgmt_ports, nupl,
@@ -846,9 +883,15 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
              "Aggregation -> core: every aggregation switch is dual-homed to the core MC-LAG pair (%d x %s) with "
              "1 x 100G to each core switch. Core uplinks to the DC management network / firewall are not in this "
              "BOM." % (cores, core.model)]
+    if dists:
+        notes[-1] = ("Aggregation -> distribution -> core: %d aggregation switches exceed the core pair's %d ports, so "
+                     "they dual-home (1 x 100G to each switch of a pair) to %d distribution MC-LAG pairs (%d x %s, up "
+                     "to %d aggregation switches per pair), and each distribution switch dual-homes 1 x 100G to each "
+                     "core switch (%d x %s). Core uplinks to the DC management network / firewall are not in this "
+                     "BOM." % (caggs + naggs, core_down, dists // 2, dists, dist.model, dist_down, cores, core.model))
     if peer:
-        notes.append("MC-LAG peer links: %d x 100G (%s) per pair on %d pair(s) (aggregation + core)." % (
-            peer, peer_media.upper(), pairs))
+        notes.append("MC-LAG peer links: %d x 100G (%s) per pair on %d pair(s) (aggregation%s + core)." % (
+            peer, peer_media.upper(), pairs, " + distribution" if dists else ""))
     if integrated and p.get("rack_scale"):
         notes.insert(0, "Rack-scale system: the OOB access switch is built into each %s (supplied with the rack, "
                         "not in this BOM); its %d x %dG uplinks and their optics are." % (
@@ -856,12 +899,15 @@ def _design_oob_tiered(cfg, cat, cl, data_switches: int, storage_nodes: int, ext
     return {"enabled": True, "scheme": "tiered", "ports": cl["racks"] * per_rack + mgmt_ports,
             "compute_ports": cl["racks"] * per_rack, "infra_ports": mgmt_ports, "leaves": n_na,
             "aggs": caggs + naggs, "compute_aggs": caggs, "network_aggs": naggs, "cores": cores,
-            "compute_access": cl["racks"], "compute_access_model": ca_name, "compute_access_supplied": integrated,
+            "compute_access": n_ca, "compute_access_model": ca_name, "compute_access_supplied": integrated,
             "compute_uplinks": "%d x %dG" % (cupl, cspd), "network_uplinks": "%d x %dG" % (nupl, na_ug.speed),
             "agg_model": cagg.model, "network_agg_model": nagg.model, "core_model": core.model,
             "network_access_model": na.model, "per_rack_ports": per_rack,
             "mclag_peer_links": peer, "agg_groups": agg_groups,
-            "core_ports_used": caggs + naggs, "core_ports": core_down,
+            "core_ports_used": dists or (caggs + naggs), "core_ports": core_down,
+            "dists": dists, "dist_model": dist.model if dists else None,
+            "dist_ports_used": ceil_div(caggs + naggs, max(dists // 2, 1)) if dists else 0,
+            "dist_ports": dist_down,
             "network_racks": net_racks, "console_servers": console, "switches": inv, "links": links,
             "notes": notes}
 
@@ -1121,10 +1167,16 @@ def validate(cl, nets, bom) -> List[Dict[str, Any]]:
         chk("OOB: one access switch per network rack", oob["leaves"] >= oob["network_racks"],
             "%d access switches for %d network racks" % (oob["leaves"], oob["network_racks"]))
         if "core_ports" in oob:
-            chk("OOB: core MC-LAG pair has a port for every aggregation switch",
+            below = "distribution" if oob.get("dists") else "aggregation"
+            chk("OOB: core MC-LAG pair has a port for every %s switch" % below,
                 oob["core_ports_used"] <= oob["core_ports"],
-                "%d of %d core downlinks per core switch (1 x 100G from each aggregation switch)" % (
-                    oob["core_ports_used"], oob["core_ports"]))
+                "%d of %d core downlinks per core switch (1 x 100G from each %s switch)" % (
+                    oob["core_ports_used"], oob["core_ports"], below))
+            if oob.get("dists"):
+                chk("OOB: distribution pairs have a port for every aggregation switch",
+                    oob["dist_ports_used"] <= oob["dist_ports"],
+                    "%d of %d downlinks per distribution switch (%d pairs)" % (
+                        oob["dist_ports_used"], oob["dist_ports"], oob["dists"] // 2))
     for name in ("frontend", "storage"):
         n = nets.get(name, {})
         if n.get("enabled") and n.get("leaves"):

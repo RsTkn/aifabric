@@ -221,7 +221,8 @@ function render(d) {
       ...(o.agg_groups ? [
         ["Compute-rack uplinks", `${o.compute_uplinks} per rack, dual-homed to an aggregation MC-LAG pair`],
         ["Network-rack uplinks", `${o.network_uplinks} per ${o.network_access_model}, dual-homed to an aggregation MC-LAG pair`],
-        ["Aggregation → core", `1 x 100G from each aggregation switch to each core switch (core MC-LAG pair, ${o.core_ports_used} of ${o.core_ports} ports)`],
+        o.dists ? ["Aggregation → distribution → core", `1 x 100G from each aggregation switch to each switch of a distribution MC-LAG pair (${o.dists} x ${o.dist_model}, ${o.dist_ports_used} of ${o.dist_ports} ports); each distribution switch 1 x 100G to each core switch (${o.core_ports_used} of ${o.core_ports} ports)`]
+          : ["Aggregation → core", `1 x 100G from each aggregation switch to each core switch (core MC-LAG pair, ${o.core_ports_used} of ${o.core_ports} ports)`],
         ["MC-LAG peer links", `${o.mclag_peer_links} x 100G per pair`]] : []),
       ["Console servers", o.console_servers]]) + "<h3>Switches</h3>" + swTable(o) +
       (o.agg_groups ? "<h3>Racks → aggregation MC-LAG pairs</h3>" + table(["Aggregation pair", "Racks", "Count", "Uplinks per rack"],

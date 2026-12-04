@@ -21,7 +21,7 @@ It covers five networks:
 | Back-end (scale-out) | Rail-optimized leaf/spine per plane (rails are never converged: every rail has its own leaf even in small clusters; spines join the rails); 1-, 2- or 3-tier; multiplane; breakout-aware radix; shuffle cassettes or shuffler trunk cables |
 | Front-end | Dual-homed leaf pairs (cluster-wide or per back-end SU), spines, border leaves, optional dedicated storage / control leaf pairs and edge-router links; storage can be converged onto it |
 | Storage | Optional dedicated leaf/spine fabric |
-| OOB | **flat**: 1G leaves in compute racks + one aggregation pair; **tiered**: rack-integrated access per compute rack (built into rack-scale systems such as Helios) and one access switch per network rack, each dual-homed with 2 x 100G to an aggregation MC-LAG pair; aggregation dual-homed (1 x 100G to each core) to the OOB core MC-LAG pair; MC-LAG peer links in the BOM; console servers |
+| OOB | **tiered** (default, every platform): one OOB switch per compute rack (built into rack-scale systems: GB200/GB300 NVL72, Vera Rubin NVL144, Helios; an SSE-G3850 per rack for HGX / OAM servers) and one access switch per network rack, each dual-homed with 2 x 100G to an aggregation MC-LAG pair; aggregation dual-homed (1 x 100G to each core) to the OOB core MC-LAG pair; a distribution MC-LAG tier when the aggregation switches outnumber the core ports; MC-LAG peer links in the BOM; console servers. **flat**: 1G leaves in compute racks + one aggregation pair |
 | In-band management | Per-node 1/10G ports -> access switches packed across racks -> aggregation pairs -> core pair |
 
 Every link turns into transceivers (with OSFP flat-top or finned-top heatsink per end), fibers and spares.
@@ -85,7 +85,7 @@ backend:  {leaf: SSE-T8164, spine: SSE-T8164, planes: 1, oversubscription: 1.0,
            rail_optimized: true, nic_media: dr}   # dr | sr | aoc | dac
 frontend: {leaf: SSE-T8196, spine: SSE-T8164, border_leaves: 2}
 storage:  {mode: converged, nodes: 16, ports_per_node: 2, speed: 400}   # or mode: dedicated
-oob:      {leaf: SSE-G3748, agg: SSE-F3648}
+oob:      {scheme: tiered}          # flat: {scheme: flat, leaf: SSE-G3748, agg: SSE-F3648}
 spares:   {optics_pct: 5, cables_pct: 2, switch_per: 20}
 ```
 
@@ -100,12 +100,12 @@ frontend:
   service_leaves: dedicated       # shared | dedicated (storage and control nodes on their own leaf pairs)
   edge_routers: 2                 # border leaf -> edge router links (edge_links_per_border, edge_speed)
 oob:
-  scheme: tiered                  # flat | tiered
-  compute_access: "Rack-integrated OOB switch (supplied with the compute rack)"   # or a catalog switch
-  compute_agg: SSE-F3648
+  scheme: tiered                  # tiered (default) | flat
+  compute_access: auto            # auto: rack-integrated on rack-scale systems, SSE-G3850 per rack otherwise
+  compute_agg: SSE-C4632SB        # 2 x 100G dual-homed per compute rack (MC-LAG pair)
   network_access: SSE-G3850       # one per network rack (network_access_per_rack)
   network_agg: SSE-C4632SB
-  core: SSE-C4632SB
+  core: SSE-C4632SB               # more aggregation switches than core ports -> distribution pairs (dist)
 inband: {enabled: true, access: SSE-F3648, agg: SSE-C4632SB, core: SSE-C4632SB, uplinks_per_access: 2}
 network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}   # per-rack switch limits
 layout: {usable_ru: 48}
@@ -113,7 +113,10 @@ layout: {usable_ru: 48}
 
 With `oob.scheme: tiered`, the network-rack access switch count follows the real number of network racks from
 the hall layout. A `compute_access` that is not a catalog switch is listed as an "Infrastructure" BOM line
-(supplied with the rack) so its uplink optics are still counted.
+(supplied with the rack) so its uplink optics are still counted. With a catalog `compute_access` (SSE-G3850 on
+server racks) the switch and its BMC patch cords are in the BOM. The whole OOB path is QSFP28 100G (25G lanes),
+so a cluster whose aggregation switches outnumber the core pair's ports gets a distribution tier of SSE-C4632SB
+MC-LAG pairs instead of a bigger core.
 
 ## Catalogs (edit these)
 

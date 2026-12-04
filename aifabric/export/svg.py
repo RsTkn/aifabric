@@ -648,8 +648,9 @@ def oob_tiered_svg(d: Dict[str, Any]) -> str:
     out: List[str] = []
     lines: List[str] = []
     out.append(_t(20, 30, "Out-of-band management (tiered)", 18, weight="700"))
-    out.append(_t(20, 50, "%d compute racks + %d network racks · %d aggregation MC-LAG pair(s) · core MC-LAG pair · "
-                  "all uplinks dual-homed at 100G" % (cl["racks"], o["leaves"], o["aggs"] // 2), 12, MUTED))
+    dist_txt = ("%d distribution MC-LAG pair(s) · " % (o["dists"] // 2)) if o.get("dists") else ""
+    out.append(_t(20, 50, "%d compute racks + %d network racks · %d aggregation MC-LAG pair(s) · %score MC-LAG pair · "
+                  "all uplinks dual-homed at 100G" % (cl["racks"], o["leaves"], o["aggs"] // 2, dist_txt), 12, MUTED))
     # core pair
     y_core, y_agg, y_rk = 90, 230, 360
     cw = 300
@@ -657,6 +658,11 @@ def oob_tiered_svg(d: Dict[str, Any]) -> str:
                        "#be123c", ("Core 1", "Core 2"))
     out.append(_t((Wd + cw) / 2.0 + 12, y_core + 19, "uplinks to DC management network / firewall (not in BOM)",
                   9, MUTED))
+    if o.get("dists"):                                   # distribution tier between aggregation and core
+        cap = "via %d distribution MC-LAG pairs · %d x %s · up to %d aggregation switches per pair" % (
+            o["dists"] // 2, o["dists"], o["dist_model"], o["dist_ports"])
+        out.append(_r(Wd / 2 - len(cap) * 3.0 - 10, y_core + 62, len(cap) * 6.0 + 20, 22, "#fff1f2", "#be123c", 1.2, 6))
+        out.append(_t(Wd / 2, y_core + 77, cap, 10, "#be123c", "middle", "600"))
     x = 20.0
     agg_col = {"compute": "#0f766e", "network": SVC_C}
     for it in items:
@@ -686,7 +692,7 @@ def oob_tiered_svg(d: Dict[str, Any]) -> str:
                 for t in range(5):
                     out.append(_l(rx + 5, y_rk + 22 + t * 7, rx + rw - 5, y_rk + 22 + t * 7, "#9ca3af", 1))
                 out.append(_r(rx + 4, y_rk + 4, rw - 8, 12, "#ffffff", "#0f766e", 1.2, 2))
-                out.append(_t(rx + rw / 2, y_rk + 13, "OOB sw", 7, "#0f766e", "middle", "600"))
+                out.append(_t(rx + rw / 2, y_rk + 13, ("OOB sw" if o.get("compute_access_supplied") else o["compute_access_model"].replace("SSE-", "")), 7, "#0f766e", "middle", "600"))
             else:
                 out.append(_r(rx, y_rk, rw, 60, "#ede9fe", "#6d28d9", 1, 3))
                 for t in range(4):
@@ -715,11 +721,15 @@ def oob_tiered_svg(d: Dict[str, Any]) -> str:
                                       o["compute_access_model"], o["per_rack_ports"], o["compute_uplinks"]),
         "Network racks: one %s per rack for switch / server management ports; uplinks %s dual-homed to an "
         "aggregation MC-LAG pair." % (o["network_access_model"], o["network_uplinks"]),
-        "Aggregation -> core: every aggregation switch has 1 x 100G to each core switch (dual-homed, MC-LAG); "
-        "%d MC-LAG peer link(s) x 100G per pair." % o.get("mclag_peer_links", 0),
+        ("Aggregation -> distribution -> core: every aggregation switch has 1 x 100G to each switch of a "
+         "distribution MC-LAG pair, every distribution switch 1 x 100G to each core switch; %d MC-LAG peer link(s) "
+         "x 100G per pair." % o.get("mclag_peer_links", 0)) if o.get("dists") else
+        ("Aggregation -> core: every aggregation switch has 1 x 100G to each core switch (dual-homed, MC-LAG); "
+         "%d MC-LAG peer link(s) x 100G per pair." % o.get("mclag_peer_links", 0)),
         "Switches: aggregation %d x %s (compute racks) + %d x %s (network racks); core %d x %s." % (
             o.get("compute_aggs", 0), o["agg_model"], o.get("network_aggs", 0), o["network_agg_model"],
-            o["cores"], o["core_model"]),
+            o["cores"], o["core_model"]) + (" Distribution %d x %s." % (o["dists"], o["dist_model"])
+                                             if o.get("dists") else ""),
     ]
     for i, f in enumerate(facts):
         out.append(_t(20, y_lg + 26 + i * 18, f, 11, MUTED))

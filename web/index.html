@@ -126,7 +126,7 @@
     <fieldset>
       <legend><label class="tog"><input type="checkbox" name="oob.enabled" checked> OOB management</label></legend>
       <label>Scheme
-        <select name="oob.scheme"><option value="flat">flat: OOB leaves in compute racks + 1 agg pair</option><option value="tiered">tiered: rack access + agg pairs + core</option></select></label>
+        <select name="oob.scheme"><option value="tiered">tiered: rack OOB switch dual-homed 100G MC-LAG -> agg pairs -> core pair</option><option value="flat">flat: OOB leaves in compute racks + 1 agg pair</option></select></label>
       <div class="row">
         <label>OOB leaf (flat) <select name="oob.leaf" data-role="oob-leaf"></select></label>
         <label>OOB agg (flat) <select name="oob.agg" data-role="oob-agg"></select></label>

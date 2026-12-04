@@ -116,7 +116,9 @@ def to_markdown(d: Dict[str, Any]) -> str:
             ([["Compute-rack uplinks", "%s per rack, dual-homed to an aggregation MC-LAG pair" % o["compute_uplinks"]],
               ["Network-rack uplinks", "%s per %s, dual-homed to an aggregation MC-LAG pair" % (
                   o["network_uplinks"], o["network_access_model"])],
-              ["Aggregation -> core", "1 x 100G to each core switch (core MC-LAG pair)"],
+              (["Aggregation -> distribution -> core", "1 x 100G to each switch of a distribution MC-LAG pair "
+                "(%d x %s); each distribution switch 1 x 100G to each core switch" % (o["dists"], o["dist_model"])]
+               if o.get("dists") else ["Aggregation -> core", "1 x 100G to each core switch (core MC-LAG pair)"]),
               ["MC-LAG peer links", "%d x 100G per pair" % o["mclag_peer_links"]]]
              if o.get("agg_groups") else []) +
             [["%s switches" % s["role"], "%s x%d" % (s["model"], s["qty"])] for s in o["switches"]] +

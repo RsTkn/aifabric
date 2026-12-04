@@ -178,10 +178,42 @@ class OtherNetworks(unittest.TestCase):
         self.assertGreaterEqual(st["leaves"], 2)
 
     def test_oob_covers_all_ports(self):
-        d = design(cluster={"platform": "gb200-nvl72", "racks": 4})
+        d = design(cluster={"platform": "gb200-nvl72", "racks": 4}, oob={"scheme": "flat"})
         o = d["networks"]["oob"]
         self.assertGreaterEqual(o["leaves"] * 44, o["ports"])
         self.assertEqual(bom_qty(d, "Cat6A RJ45 patch cord"), o["ports"])
+
+    def test_oob_tiered_default_for_every_platform(self):
+        # rack-scale: rack-integrated OOB switch; servers: one SSE-G3850 per compute rack; all dual-homed 2 x 100G
+        for plat, kw, integrated in (("gb300-nvl72", {"racks": 16}, True), ("gb200-nvl72", {"racks": 4}, True),
+                                     ("vr-nvl144", {"racks": 8}, True), ("hgx-h100", {"gpus": 1024}, False),
+                                     ("mi355x", {"gpus": 512}, False)):
+            d = design(cluster=dict(platform=plat, **kw))
+            o = d["networks"]["oob"]
+            self.assertEqual(o["scheme"], "tiered", plat)
+            self.assertEqual(o["compute_uplinks"], "2 x 100G", plat)
+            self.assertEqual(o["compute_access_supplied"], integrated, plat)
+            self.assertEqual(o["compute_access_model"] == "SSE-G3850", not integrated, plat)
+            racks = d["cluster"]["racks"]
+            self.assertEqual(o["compute_access"], racks, plat)
+            al = [l for l in o["links"] if l["tier"] == "access-agg"][0]
+            self.assertEqual(al["links"] * al["multiplier"], 2 * racks, plat)
+            self.assertTrue(any(l["tier"] == "mclag-peer" for l in o["links"]), plat)
+            self.assertTrue(d["summary"]["checks_passed"], [c for c in d["checks"] if not c["ok"]])
+            if not integrated:                           # BMC cabling to the in-rack G3850 is in the BOM
+                self.assertIn(racks * o["per_rack_ports"],
+                              [l["links"] for l in o["links"] if l["tier"] == "device-leaf"])
+
+    def test_oob_distribution_tier_for_large_clusters(self):
+        d = design(cluster={"platform": "vr-nvl144", "racks": 512})
+        o = d["networks"]["oob"]
+        self.assertGreater(o["compute_aggs"] + o["network_aggs"], o["core_ports"])
+        self.assertGreater(o["dists"], 0)
+        self.assertEqual(o["dists"] % 2, 0)
+        tiers = {l["tier"] for l in o["links"]}
+        self.assertTrue({"agg-dist", "dist-core"} <= tiers)
+        self.assertNotIn("agg-core", tiers)
+        self.assertTrue(d["summary"]["checks_passed"], [c for c in d["checks"] if not c["ok"]])
 
 
 class Exports(unittest.TestCase):
