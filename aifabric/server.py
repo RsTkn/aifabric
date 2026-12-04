@@ -4,14 +4,20 @@ GET  /                      web UI
 GET  /api/catalog           platforms + switches
 POST /api/design            body = design config (JSON) -> design JSON + SVGs + markdown
 POST /api/export/<fmt>      fmt = xlsx | csv | md | json -> file download
+GET  /login                 sign-in page (when users exist in the user file)
+GET  /api/session           {"auth": bool, "user": name|null, "display": str}
+POST /api/login             {"username", "password", "remember"} -> session cookie
+POST /api/logout            ends the session
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .auth import COOKIE, Auth, UserStore
 from .catalog import Catalog
 from .design import DEFAULTS, run_design
 from .export.report import bom_csv, to_json, to_markdown
@@ -22,10 +28,13 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 STATIC = {".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css",
           ".svg": "image/svg+xml"}
 MAX_BODY = 1 << 20
+PUBLIC = {"/login.html", "/login.css", "/login.js", "/style.css"}   # served without a session
 
 
 class Handler(BaseHTTPRequestHandler):
     catalog = Catalog()
+    auth = Auth(UserStore())
+    secure_cookie = False
 
     def log_message(self, fmt, *args):  # quieter console
         pass
@@ -37,13 +46,72 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
+    # ---- auth helpers -------------------------------------------------------------------------
+    def _token(self):
+        c = SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie") or "")
+        except Exception:
+            return None
+        return c[COOKIE].value if COOKIE in c else None
+
+    def _user(self):
+        """Signed-in user name, "" when auth is off, None when a sign-in is required."""
+        if not self.auth.enabled:
+            return ""
+        user = self.auth.user_for(self._token())
+        if user and user not in self.auth.store.load():     # deleted since signing in
+            self.auth.drop_user(user)
+            return None
+        return user
+
+    def _cookie(self, value, max_age):
+        parts = ["%s=%s" % (COOKIE, value), "Path=/", "HttpOnly", "SameSite=Strict"]
+        if max_age is not None:
+            parts.append("Max-Age=%d" % max_age)
+        if self.secure_cookie or self.headers.get("X-Forwarded-Proto") == "https":
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _same_origin(self):
+        """Reject cross-site POSTs (CSRF) on top of the SameSite cookie."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+        return origin.split("://", 1)[-1] == host
+
+    def _redirect(self, where):
+        self.send_response(302)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self):
         path = self.path.split("?")[0]
+        user = self._user()
+        if path == "/api/session":
+            u = self.auth.store.load().get(user or "", {})
+            return self._send(200, json.dumps({"auth": self.auth.enabled, "user": user or None,
+                                               "display": u.get("display") or user or ""}))
+        if path in ("/login", "/login.html"):
+            if user is not None:
+                return self._redirect("/")
+            path = "/login.html"
+        elif path not in PUBLIC and user is None:
+            if path.startswith("/api/"):
+                return self._send(401, '{"error":"sign-in required"}')
+            from urllib.parse import quote
+            return self._redirect("/login?next=" + quote(path))
         if path == "/api/catalog":
             data = self.catalog.summary()
             data["defaults"] = DEFAULTS
@@ -58,10 +126,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, fh.read(), STATIC[ext])
         self._send(404, '{"error":"not found"}')
 
+    def _login(self, n):
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+            name, pw = str(body.get("username", "")).strip(), str(body.get("password", ""))
+        except (ValueError, AttributeError):
+            return self._send(400, '{"error":"invalid JSON"}')
+        if not self.auth.enabled:
+            return self._send(200, '{"ok":true,"user":null}')
+        if not name or not pw:
+            return self._send(400, json.dumps({"error": "Enter your username and password."}))
+        try:
+            token, ttl, rec = self.auth.login(name, pw, self.client_address[0], bool(body.get("remember")))
+        except PermissionError as e:
+            return self._send(401, json.dumps({"error": str(e)}))
+        return self._send(200, json.dumps({"ok": True, "user": name, "display": rec.get("display") or name}),
+                          extra={"Set-Cookie": self._cookie(token, ttl if body.get("remember") else None)})
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
+        path = self.path.split("?")[0]
+        if not self._same_origin():
+            return self._send(403, '{"error":"cross-origin request refused"}')
         if n > MAX_BODY:
             return self._send(413, '{"error":"body too large"}')
+        if path == "/api/login":
+            return self._login(n)
+        if path == "/api/logout":
+            self.auth.logout(self._token())
+            return self._send(200, '{"ok":true}', extra={"Set-Cookie": self._cookie("", 0)})
+        if self._user() is None:
+            return self._send(401, '{"error":"sign-in required"}')
         try:
             cfg = json.loads(self.rfile.read(n) or b"{}")
         except ValueError:
@@ -69,7 +164,6 @@ class Handler(BaseHTTPRequestHandler):
         d = run_design(cfg, self.catalog)
         if not d["ok"]:
             return self._send(422, json.dumps({"ok": False, "error": d["error"]}))
-        path = self.path.split("?")[0]
         if path == "/api/design":
             d["svgs"] = all_svgs(d)
             d["markdown"] = to_markdown(d)
@@ -109,7 +203,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, '{"error":"not found"}')
 
 
-def serve(host="127.0.0.1", port=8080):
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def serve(host="127.0.0.1", port=8080, users_file=None, no_auth=False, secure_cookie=False):
+    store = UserStore(users_file) if users_file else UserStore()
+    Handler.auth = Auth(store)
+    Handler.secure_cookie = secure_cookie
+    if Handler.auth.enabled:
+        print("Sign-in required: %d user(s) in %s" % (len(store.load()), store.path))
+    elif host not in LOOPBACK and not no_auth:
+        raise SystemExit("Refusing to serve on %s without a login. Add a user first:\n"
+                         "  python3 -m aifabric user add <name>\n"
+                         "or pass --no-auth to serve it open (trusted networks only)." % host)
+    else:
+        print("No users in %s: the UI is open (add one with `python3 -m aifabric user add <name>`)" % store.path)
     httpd = ThreadingHTTPServer((host, port), Handler)
     print("AI fabric designer UI on http://%s:%d  (Ctrl+C to stop)" % (host, port))
     try:

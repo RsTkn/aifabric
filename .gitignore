@@ -11,3 +11,5 @@ __pycache__/
 .DS_Store
 # local price lists may hold confidential quotes
 prices.local.yaml
+# web UI sign-in users (password hashes)
+users.local.json

@@ -7,6 +7,9 @@ body { margin: 0; font: 14px/1.45 Inter, "Segoe UI", Helvetica, Arial, sans-seri
 header { padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; gap: 16px; align-items: baseline; }
 header h1 { margin: 0; font-size: 19px; }
 .sub { color: var(--muted); }
+.user { margin-left: auto; display: flex; align-items: center; gap: 10px; align-self: center; color: var(--ink); }
+.user .avatar { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.user button { padding: 4px 10px; font-size: 13px; }
 main { display: grid; grid-template-columns: 360px 1fr; gap: 20px; padding: 20px 24px; align-items: start; }
 form { position: sticky; top: 12px; max-height: calc(100vh - 90px); overflow: auto; padding-right: 4px; }
 fieldset { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 10px 12px 12px; }

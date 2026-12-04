@@ -53,6 +53,46 @@ def write_outputs(d, out_dir: str) -> list:
     return files
 
 
+def user_cmd(a) -> int:
+    import getpass
+    from .auth import UserStore
+    store = UserStore(a.users) if a.users else UserStore()
+    users = store.load()
+    if a.action == "list":
+        for n, u in sorted(users.items()):
+            print("  %-20s %s" % (n, u.get("display", "")))
+        print("%d user(s) in %s" % (len(users), store.path))
+        return 0
+    if not a.name:
+        print("user %s needs a name" % a.action, file=sys.stderr)
+        return 1
+    if a.action == "del":
+        if not store.delete(a.name):
+            print("no such user: %s" % a.name, file=sys.stderr)
+            return 1
+        print("deleted %s" % a.name)
+        return 0
+    if a.action == "add" and a.name in users:
+        print("%s already exists (use `user passwd`)" % a.name, file=sys.stderr)
+        return 1
+    if a.action == "passwd" and a.name not in users:
+        print("no such user: %s" % a.name, file=sys.stderr)
+        return 1
+    pw = os.environ.get("AIFABRIC_PASSWORD")      # for scripted setup
+    if pw is None:
+        pw = getpass.getpass("Password for %s: " % a.name)
+        if pw != getpass.getpass("Repeat password: "):
+            print("passwords do not match", file=sys.stderr)
+            return 1
+    try:
+        store.set_password(a.name, pw, a.display)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print("%s %s in %s" % ("added" if a.action == "add" else "updated", a.name, store.path))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="aifabric", description="AI network fabric design + BOM generator")
     sub = ap.add_subparsers(dest="cmd")
@@ -63,17 +103,27 @@ def main(argv=None) -> int:
     s = sub.add_parser("serve", help="run the web UI")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8080)
+    s.add_argument("--users", help="user file (default users.local.json or $AIFABRIC_USERS)")
+    s.add_argument("--no-auth", action="store_true", help="allow serving without a login on a non-local host")
+    s.add_argument("--secure-cookie", action="store_true", help="mark the session cookie Secure (behind HTTPS)")
     sub.add_parser("catalog", help="list platforms and switches")
+    u = sub.add_parser("user", help="manage web UI sign-in users")
+    u.add_argument("action", choices=["add", "passwd", "del", "list"])
+    u.add_argument("name", nargs="?")
+    u.add_argument("--display", help="display name shown in the UI")
+    u.add_argument("--users", help="user file (default users.local.json or $AIFABRIC_USERS)")
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] not in ("design", "serve", "catalog", "-h", "--help"):
+    if argv and argv[0] not in ("design", "serve", "catalog", "user", "-h", "--help"):
         argv.insert(0, "design")          # `python -m aifabric file.yaml` shorthand
     a = ap.parse_args(argv)
 
     if a.cmd == "serve":
         from .server import serve
-        serve(a.host, a.port)
+        serve(a.host, a.port, a.users, a.no_auth, a.secure_cookie)
         return 0
+    if a.cmd == "user":
+        return user_cmd(a)
     if a.cmd == "catalog":
         cat = Catalog()
         print("Platforms:")

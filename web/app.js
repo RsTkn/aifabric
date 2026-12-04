@@ -12,7 +12,30 @@ const ROLE_DEFAULT = {
   "storage-leaf": "SSE-T8196", "storage-spine": "SSE-T8164", "oob-leaf": "SSE-G3748", "oob-agg": "SSE-F3648",
 };
 
+// any 401 means the session expired or was revoked: back to the sign-in page
+const _fetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const res = await _fetch(...args);
+  if (res.status === 401) {
+    location.href = "/login?next=" + encodeURIComponent(location.pathname + location.hash);
+    throw new Error("sign-in required");
+  }
+  return res;
+};
+
+async function showUser() {
+  const s = await (await fetch("/api/session")).json();
+  if (!s.auth || !s.user) return;
+  $("#who").textContent = s.display || s.user;
+  $("#user").hidden = false;
+  $("#logout").addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST" });
+    location.href = "/login?signedout=1";
+  });
+}
+
 async function init() {
+  showUser();
   CAT = await (await fetch("/api/catalog")).json();
   const plat = $("#platform");
   for (const p of CAT.platforms) plat.add(new Option(`${p.vendor} — ${p.name}`, p.key));

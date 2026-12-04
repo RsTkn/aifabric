@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · AI Fabric Designer</title>
+<link rel="stylesheet" href="login.css">
+</head>
+<body>
+<main class="shell">
+  <section class="brand" aria-hidden="true">
+    <div class="brand-top">
+      <div class="logo"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="2.2"/><circle cx="19" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="12" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M5 7v10M5 7l7 10M5 7l14 10M19 7L5 17M19 7l-7 10M19 7v10"/></svg></div>
+      <span>AI Fabric Designer</span>
+    </div>
+    <svg id="fabric" class="fabric" viewBox="-96 0 540 300" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="brand-copy">
+      <h2>Scale-out fabrics, sized to the port.</h2>
+      <p>Rail-optimized back-end, front-end, storage and OOB networks with optics, cabling and BOM for NVIDIA and AMD GPU clusters on Supermicro Tomahawk 5 / 6.</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <form id="login" class="card" novalidate>
+      <h1>Sign in</h1>
+      <p class="lead">Use the account your administrator created for you.</p>
+
+      <div id="msg" class="msg" role="alert" hidden></div>
+
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+
+      <label for="password">Password</label>
+      <div class="pw">
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="button" id="reveal" class="reveal" aria-label="Show password" aria-pressed="false">Show</button>
+      </div>
+      <p id="caps" class="caps" hidden>Caps Lock is on</p>
+
+      <label class="check"><input type="checkbox" name="remember" id="remember"> Keep me signed in for 30 days</label>
+
+      <button type="submit" id="submit" class="primary"><span class="spin" aria-hidden="true"></span><span class="label">Sign in</span></button>
+
+      <p class="foot">Forgot your password? Ask an administrator to run<br><code>python3 -m aifabric user passwd &lt;name&gt;</code></p>
+    </form>
+  </section>
+</main>
+<script src="login.js"></script>
+</body>
+</html>

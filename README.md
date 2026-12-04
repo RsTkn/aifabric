@@ -38,9 +38,29 @@ pip install -r requirements.txt          # PyYAML, openpyxl (Python 3.8+)
 python3 -m aifabric examples/h100-1k.yaml -o out/h100-1k
 python3 -m aifabric catalog              # list platforms and switches
 python3 -m aifabric serve                # web UI on http://127.0.0.1:8080
-python3 -m aifabric serve --host 0.0.0.0 # web UI reachable from other machines (no login — trusted networks only)
+python3 -m aifabric user add alice       # create a sign-in user (prompts for the password)
+python3 -m aifabric serve --host 0.0.0.0 # web UI reachable from other machines (sign-in required)
 python3 -m unittest discover -s tests    # tests
 ```
+
+### Sign-in
+
+The web UI asks for a sign-in as soon as the user file has at least one user. Users are kept in
+`users.local.json` (git-ignored, PBKDF2-SHA256 hashes; override with `--users` or `AIFABRIC_USERS`):
+
+```bash
+python3 -m aifabric user add alice --display "Alice A"   # add (prompts twice for the password, min 8 chars)
+python3 -m aifabric user passwd alice                    # reset a password
+python3 -m aifabric user del alice                       # remove; their open sessions end on the next request
+python3 -m aifabric user list
+```
+
+- With no users the UI stays open, but only on localhost: `serve --host 0.0.0.0` refuses to start unless a
+  user exists or you pass `--no-auth`.
+- Sessions are HttpOnly, SameSite=Strict cookies held in server memory (12 h sliding, or 30 days with
+  "Keep me signed in"); restarting the server signs everyone out. Cross-origin POSTs are refused.
+- 5 wrong passwords for one user from one IP lock that pair out for 5 minutes.
+- Behind an HTTPS reverse proxy pass `--secure-cookie` (or send `X-Forwarded-Proto: https`).
 
 Each design run writes:
 
