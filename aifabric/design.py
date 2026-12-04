@@ -748,6 +748,10 @@ def _nic_desc(nic: Dict[str, Any], gpn: int) -> str:
         k = n // pn
         per = "1 per GPU, " if k == gpn else ""
         return "%d x %s (%s%d x %dG ports each) = %d x %dG per node" % (k, model, per, pn, sp, n, sp)
+    ppc = int(nic.get("ports_per_cage", 1))
+    if pn == 1 and ppc > 1 and n % gpn == 0 and n // gpn == ppc and nic.get("cage_map") != "paired":      # e.g. 2 x CX-9 800G per GPU on one 1.6T cage
+        return "%d x %s (%d per GPU, both on the GPU's %gT OSFP cage) = %d x %dG per node" % (
+            n, model, ppc, ppc * sp / 1000.0, n, sp)
     return "%s — %d x %dG per node" % (nic.get("model", "NIC"), n, sp)
 
 

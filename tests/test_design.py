@@ -233,6 +233,32 @@ class Exports(unittest.TestCase):
 
 
 
+class VeraRubinNic(unittest.TestCase):
+    def test_two_cx9_per_gpu_on_one_cage(self):
+        from aifabric.export.svg import all_svgs
+        from aifabric.portmap import nic_slot
+        for plat, size, gpn in (("vr-nvl144", {"racks": 16}, 4), ("hgx-rubin", {"gpus": 1024}, 8)):
+            for planes in (2, 4, 8):
+                self._check(plat, size, gpn, planes, all_svgs, nic_slot)
+
+    def _check(self, plat, size, gpn, planes, all_svgs, nic_slot):
+        n = 2 * gpn
+        d = run_design({"cluster": dict(platform=plat, **size), "backend": {"planes": planes}})
+        be = d["networks"]["backend"]
+        assert d["ok"] and be["nic_groups"] == 2
+        assert be["nic_desc"].startswith(
+            "%d x ConnectX-9 SuperNIC 800G (2 per GPU, both on the GPU's 1.6T OSFP" % n)
+        slots = [nic_slot(i, be["nic"], gpn, 2) for i in range(n)]
+        for g in range(gpn):            # GPU g: NIC 2g -> group 1, NIC 2g+1 -> group 2, both in OSFP g, rail g
+            a, b = slots[2 * g], slots[2 * g + 1]
+            assert (a["gpu"], a["cage"], a["group"], a["rail"]) == (g, g, 0, g)
+            assert (b["gpu"], b["cage"], b["group"], b["rail"]) == (g, g, 1, g)
+        svg = all_svgs(d)["backend"]
+        last = "NIC%d -> OSFP%d/2" % (n, gpn)
+        assert last in svg or last.replace(">", "&gt;") in svg
+        assert "ConnectX-9 #" not in svg
+
+
 class GB300Nic(unittest.TestCase):
     def test_one_cx8_per_gpu_two_ports(self):
         from aifabric.export.svg import all_svgs

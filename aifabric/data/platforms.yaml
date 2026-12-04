@@ -13,7 +13,8 @@
 #   lane_options   lane rates the NIC can run; the engine picks the one matching the leaf
 #   count          back-end NIC *ports* per node (ConnectX-8/9: 2 ports per GPU)
 #   ports_per_cage ports sharing one transceiver cage (CX-8: 2 x 400G on one 800G OSFP; CX-9: 2 x 800G on 1.6T)
-#   ports_per_nic  ports on one NIC (CX-8 / CX-9: 1 NIC per GPU with 2 ports; default 1 = every port is its own NIC)
+#   ports_per_nic  ports on one NIC (CX-8: 1 NIC per GPU with 2 ports; default 1 = every port is its own NIC, e.g.
+#                  CX-9 on Rubin / Vera Rubin: 2 x 800G NICs per GPU sharing the GPU's 1.6T OSFP cage)
 #   nic_groups     optional: NICs per node always split into this many plane groups (Helios: 2)
 #   plane_options  allowed plane counts for this platform (1 = single plane; 4 = 800G -> 4 x 200G planes).
 #                  Every GPU has 2 port groups; each NIC port fans out to at most 4 planes (4 planes -> 2 per
@@ -107,7 +108,9 @@ platforms:
     gpus_per_node: 8
     nodes_per_rack: 4
     rack_scale: false
-    backend_nic: {count: 16, speed: 800, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    # 2 x ConnectX-9 800G per GPU (16 per server); a GPU's 2 NICs share that GPU's 1.6T OSFP cage (OSFP g = GPU g).
+    # NIC A of every GPU -> plane group 1, NIC B -> plane group 2 (same shape as Vera Rubin NVL144)
+    backend_nic: {count: 16, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC 800G (2 per GPU on one 1.6T OSFP)"}
     frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     oob_ports_per_node: 2
@@ -121,7 +124,9 @@ platforms:
     nodes_per_rack: 18
     rack_scale: true
     node_term: compute tray        # what one node is called in diagrams and port maps
-    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, ports_per_nic: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC (2 x 800G ports on one 1.6T OSFP)"}
+    # 2 x ConnectX-9 800G per GPU (8 per tray); a GPU's 2 NICs share that GPU's 1.6T OSFP cage (OSFP g = GPU g).
+    # NIC A of every GPU -> plane group 1, NIC B -> plane group 2 (2 planes = 2 x 800G, 4 = 2 x 2x400G, 8 = 2 x 4x200G)
+    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC 800G (2 per GPU on one 1.6T OSFP)"}
     frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     oob_ports_per_node: 2
