@@ -713,3 +713,23 @@ class HeliosReference(unittest.TestCase):
         for d in (self.d, self.d2):
             self.assertTrue(d["summary"]["checks_passed"], [c for c in d["checks"] if not c["ok"]])
             self.assertEqual(d["summary"]["switches_by_model"]["SSE-T8264S"], 576)
+
+
+class TopologyExport(unittest.TestCase):
+    def test_pdf_and_pptx(self):
+        import io
+        import zipfile
+        from aifabric.export.deck import diagrams, topology_pdf, topology_pptx
+        d = run_design({"cluster": {"platform": "vr-nvl144", "racks": 16}, "oob": {"enabled": True}})
+        n = len(diagrams(d))
+        pdf = topology_pdf(d)
+        import re as _re
+        assert pdf.startswith(b"%PDF")
+        assert len(_re.findall(rb"/Type\s*/Page[^s]", pdf)) == n + 1
+        z = zipfile.ZipFile(io.BytesIO(topology_pptx(d)))
+        slides = [f for f in z.namelist() if _re.match(r"ppt/slides/slide\d+\.xml$", f)]
+        assert len(slides) == n + 1
+        assert len([f for f in z.namelist() if f.endswith(".svg")]) == n
+        assert b"svgBlip" in z.read("ppt/slides/slide2.xml")
+        only = zipfile.ZipFile(io.BytesIO(topology_pptx(d, ["backend"])))
+        assert len([f for f in only.namelist() if _re.match(r"ppt/slides/slide\d+\.xml$", f)]) == 2

@@ -34,8 +34,9 @@ AMD Helios uses this for the Supermicro 140-rack reference architecture (see [AM
 ## Quick start
 
 ```bash
-pip install -r requirements.txt          # PyYAML, openpyxl (Python 3.8+)
+pip install -r requirements.txt          # PyYAML, openpyxl; CairoSVG + python-pptx for PDF/PPT (Python 3.8+)
 python3 -m aifabric examples/h100-1k.yaml -o out/h100-1k
+python3 -m aifabric examples/h100-1k.yaml -o out/h100-1k --topology pdf --topology pptx   # + diagrams as PDF / PPT
 python3 -m aifabric catalog              # list platforms and switches
 python3 -m aifabric serve                # web UI on http://127.0.0.1:8080
 python3 -m aifabric user add alice       # create a sign-in user (prompts for the password)
@@ -71,6 +72,11 @@ Each design run writes:
 - `*-portmap-nic-leaf.csv` and `*-portmap-fabric.csv`: the full back-end cabling plan with lengths
 - `*-topology-<network>.svg`: the back-end diagram (below), tiered diagrams for front-end, OOB and in-band,
   and the hall floor plan
+- with `--topology pdf` and/or `--topology pptx`: every diagram in one file. The PDF has an A3-landscape
+  vector page per diagram after a cover page with the cluster summary. The PowerPoint deck (16:9) has a title slide,
+  then one slide per diagram; each picture holds the SVG (vector in PowerPoint 2016 / 365) with a high-resolution
+  PNG fallback. The web UI has the same two exports as **Topology (.pptx)** and **Topology (.pdf)**.
+  Both need `CairoSVG` (plus the system cairo library) and `python-pptx`.
 
 ### Back-end topology diagram
 

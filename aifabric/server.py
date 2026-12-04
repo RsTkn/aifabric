@@ -4,6 +4,7 @@ GET  /                      web UI
 GET  /api/catalog           platforms + switches
 POST /api/design            body = design config (JSON) -> design JSON + SVGs + markdown
 POST /api/export/<fmt>      fmt = xlsx | csv | md | json -> file download
+POST /api/export/topology-<pdf|pptx>[?nets=backend,oob]   topology diagrams as a PDF or PowerPoint
 GET  /login                 sign-in page (when users exist in the user file)
 GET  /api/session           {"auth": bool, "user": name|null, "display": str}
 POST /api/login             {"username", "password", "remember"} -> session cookie
@@ -188,6 +189,22 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 body, fname = to_csv(cf, rf), "%s-portmap-fabric.csv" % slug
             return self._send(200, body, "text/csv", {"Content-Disposition": 'attachment; filename="%s"' % fname})
+        m = re.match(r"^/api/export/topology-(pdf|pptx)$", path)
+        if m:
+            from .export.deck import ExportUnavailable, topology_pdf, topology_pptx
+            from urllib.parse import parse_qs, urlparse
+            nets = [x for x in (parse_qs(urlparse(self.path).query).get("nets") or [""])[0].split(",") if x] or None
+            slug = re.sub(r"[^a-z0-9]+", "-", d["config"]["project"]["name"].lower()).strip("-") or "design"
+            try:
+                if m.group(1) == "pdf":
+                    body, ctype = topology_pdf(d, nets), "application/pdf"
+                else:
+                    body = topology_pptx(d, nets)
+                    ctype = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            except ExportUnavailable as e:
+                return self._send(501, json.dumps({"error": str(e)}))
+            fname = "%s-topology.%s" % (slug, m.group(1))
+            return self._send(200, body, ctype, {"Content-Disposition": 'attachment; filename="%s"' % fname})
         m = re.match(r"^/api/export/(xlsx|csv|md|json)$", path)
         if m:
             fmt = m.group(1)

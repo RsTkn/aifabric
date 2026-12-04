@@ -154,9 +154,10 @@ async function run() {
 
 async function download(fmtName) {
   const res = await fetch("/api/export/" + fmtName, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config()) });
-  if (!res.ok) return alert("Export failed");
+  if (!res.ok) return alert("Export failed: " + ((await res.json().catch(() => ({}))).error || res.status));
   const cd = res.headers.get("Content-Disposition") || "";
-  const name = (cd.match(/filename="([^"]+)"/) || [])[1] || (fmtName.startsWith("portmap") ? fmtName + ".csv" : "design." + fmtName);
+  const name = (cd.match(/filename="([^"]+)"/) || [])[1] || (fmtName.startsWith("portmap") ? fmtName + ".csv" :
+    fmtName.startsWith("topology-") ? "topology." + fmtName.slice(9) : "design." + fmtName);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await res.blob()); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);

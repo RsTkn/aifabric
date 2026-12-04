@@ -12,7 +12,7 @@ from .catalog import Catalog
 from .design import run_design
 
 
-def write_outputs(d, out_dir: str) -> list:
+def write_outputs(d, out_dir: str, topology=()) -> list:
     from .export.report import bom_csv, to_json, to_markdown
     from .export.svg import all_svgs
     from .export.xlsx import to_xlsx
@@ -32,6 +32,10 @@ def write_outputs(d, out_dir: str) -> list:
     put("design.json", to_json(d))
     for net, svg in all_svgs(d).items():
         put("topology-%s.svg" % net, svg)
+    if topology:
+        from .export.deck import topology_pdf, topology_pptx
+        for fmt in dict.fromkeys(topology):          # keep order, drop repeats
+            put("topology.%s" % fmt, (topology_pdf if fmt == "pdf" else topology_pptx)(d), "wb")
     if d["networks"]["backend"].get("enabled"):
         from .portmap import BackendPortMap, NIC_COLS, FAB_COLS
         pm = BackendPortMap(d)
@@ -100,6 +104,8 @@ def main(argv=None) -> int:
     g.add_argument("input")
     g.add_argument("-o", "--out", default="out")
     g.add_argument("--prices", help="YAML price list (see aifabric/data/prices.yaml)")
+    g.add_argument("--topology", action="append", choices=["pdf", "pptx"], default=[],
+                   help="also export every topology diagram as a PDF and/or PowerPoint (repeatable)")
     s = sub.add_parser("serve", help="run the web UI")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8080)
@@ -157,6 +163,11 @@ def main(argv=None) -> int:
     for c in d["checks"]:
         if not c["ok"]:
             print("FAIL: %s — %s" % (c["check"], c["detail"]))
-    for f in write_outputs(d, a.out):
+    try:
+        files = write_outputs(d, a.out, a.topology)
+    except RuntimeError as e:               # ExportUnavailable: CairoSVG / python-pptx missing
+        print("Export error: %s" % e, file=sys.stderr)
+        return 2
+    for f in files:
         print("  wrote", f)
     return 0 if s["checks_passed"] else 3
