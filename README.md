@@ -65,12 +65,35 @@ python3 -m aifabric user list
 - Behind a local reverse proxy the lockout uses the client address from its `X-Real-IP` header (trusted only
   when the request comes from 127.0.0.1 / ::1).
 
+### Access requests and the admin page
+
+New people never get a password by email; they get a one-time link and choose their own:
+
+1. **Request access** (link on the sign-in page): name, work email, team, reason. Only the domains in
+   `AIFABRIC_EMAIL_DOMAINS` are accepted; 5 requests per client per hour.
+2. The admins (`AIFABRIC_ADMIN_EMAIL`) get an email with the request and a link to **/admin.html**.
+3. An admin approves (or rejects, with an optional note) on the admin page. Approval creates the user (sign-in
+   name = their email, role `user`) and emails a **set-password link** (72 h, works once). The page also shows
+   the link to copy, so approvals work even with email off.
+4. **Forgot password?** on the sign-in page emails a 2-hour reset link (the reply is the same whether or not the
+   account exists).
+
+The admin page also lists users: change role (admin / user), send a password link, disable (signs them out at
+once) or delete. Admins cannot disable, delete or demote themselves, and the last admin cannot be demoted.
+Users created before roles existed are admins. CLI equivalents: `user add <name> --email ... --role admin|user`.
+
+Email goes through an SMTP relay without login; settings come from the environment (`/etc/aifabric.env` for the
+service, see `deploy/aifabric.env.example`) or `serve` flags: `AIFABRIC_SMTP_HOST`, `AIFABRIC_SMTP_PORT`,
+`AIFABRIC_MAIL_FROM` (default "AI Fabric Designer <first admin email>"), `AIFABRIC_ADMIN_EMAIL`,
+`AIFABRIC_PUBLIC_URL` (base of emailed links) and `AIFABRIC_EMAIL_DOMAINS`. Check the relay with
+`python3 -m aifabric mail-test you@example.com`. Requests are kept in git-ignored `requests.local.json`.
+
 ### Team deployment (systemd + nginx)
 
 `deploy/` runs the UI as a service on port 80 for an internal team:
 
 - `deploy/aifabric.service`: systemd unit; the app listens on 127.0.0.1:8080 only, restarts on failure and
-  starts at boot.
+  starts at boot. It reads mail and URL settings from `/etc/aifabric.env` (copy `deploy/aifabric.env.example`).
 - `deploy/nginx-aifabric.conf`: nginx site on port 80 for the host name(s) -> 127.0.0.1:8080, passing
   `Host`, `X-Real-IP` and `X-Forwarded-Proto`. Add a `listen 443 ssl` server once you have a certificate.
 

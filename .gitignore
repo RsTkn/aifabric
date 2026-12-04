@@ -13,3 +13,5 @@ __pycache__/
 prices.local.yaml
 # web UI sign-in users (password hashes)
 users.local.json
+# access requests (names, emails, reasons)
+requests.local.json

@@ -9,6 +9,7 @@ GET  /login                 sign-in page (when users exist in the user file)
 GET  /api/session           {"auth": bool, "user": name|null, "display": str}
 POST /api/login             {"username", "password", "remember"} -> session cookie
 POST /api/logout            ends the session
+/api/access/*, /api/admin/* access requests, set-password links and the admin page (see access.py)
 """
 from __future__ import annotations
 
@@ -18,7 +19,9 @@ import re
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import access
 from .auth import COOKIE, Auth, UserStore
+from .mail import Mailer, MailConfig
 from .catalog import Catalog
 from .design import DEFAULTS, run_design
 from .export.report import bom_csv, to_json, to_markdown
@@ -29,12 +32,16 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 STATIC = {".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css",
           ".svg": "image/svg+xml"}
 MAX_BODY = 1 << 20
-PUBLIC = {"/login.html", "/login.css", "/login.js", "/style.css"}   # served without a session
+PUBLIC = {"/login.html", "/login.css", "/login.js", "/style.css", "/request.html", "/forgot.html",
+          "/set-password.html", "/access.js", "/fabric-art.js"}   # served without a session
+ADMIN_ONLY = {"/admin.html"}
 
 
 class Handler(BaseHTTPRequestHandler):
     catalog = Catalog()
     auth = Auth(UserStore())
+    requests = access.new_request_store(auth.store)
+    mailer = Mailer(MailConfig(host=""))         # email off until serve() configures it
     secure_cookie = False
 
     def log_message(self, fmt, *args):  # quieter console
@@ -69,10 +76,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.auth.enabled:
             return ""
         user = self.auth.user_for(self._token())
-        if user and user not in self.auth.store.load():     # deleted since signing in
+        u = self.auth.store.load().get(user) if user else None
+        if user and (not u or u.get("disabled")):            # deleted or disabled since signing in
             self.auth.drop_user(user)
             return None
         return user
+
+    def _is_admin(self, user):
+        if user == "":                                       # auth off (no users): local use, no admin page
+            return False
+        u = self.auth.store.load().get(user or "")
+        return bool(u) and UserStore.role_of(u) == "admin"
 
     def _cookie(self, value, max_age):
         parts = ["%s=%s" % (COOKIE, value), "Path=/", "HttpOnly", "SameSite=Strict"]
@@ -109,7 +123,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/session":
             u = self.auth.store.load().get(user or "", {})
             return self._send(200, json.dumps({"auth": self.auth.enabled, "user": user or None,
-                                               "display": u.get("display") or user or ""}))
+                                               "display": u.get("display") or user or "",
+                                               "role": UserStore.role_of(u) if user else None}))
         if path in ("/login", "/login.html"):
             if user is not None:
                 return self._redirect("/")
@@ -119,6 +134,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, '{"error":"sign-in required"}')
             from urllib.parse import quote
             return self._redirect("/login?next=" + quote(path))
+        if (path in ADMIN_ONLY or path.startswith("/api/admin/")) and not self._is_admin(user):
+            return self._send(403, '{"error":"admins only"}') if path.startswith("/api/") else self._redirect("/")
+        if path == "/api/admin/state":
+            return access.admin_state(self)
         if path == "/api/catalog":
             data = self.catalog.summary()
             data["defaults"] = DEFAULTS
@@ -144,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not pw:
             return self._send(400, json.dumps({"error": "Enter your username and password."}))
         try:
-            token, ttl, rec = self.auth.login(name, pw, self._client_ip(), bool(body.get("remember")))
+            token, ttl, name, rec = self.auth.login(name, pw, self._client_ip(), bool(body.get("remember")))
         except PermissionError as e:
             return self._send(401, json.dumps({"error": str(e)}))
         return self._send(200, json.dumps({"ok": True, "user": name, "display": rec.get("display") or name}),
@@ -162,6 +181,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             self.auth.logout(self._token())
             return self._send(200, '{"ok":true}', extra={"Set-Cookie": self._cookie("", 0)})
+        if path.startswith("/api/access/") or path.startswith("/api/admin/"):
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, '{"error":"invalid JSON"}')
+            if path.startswith("/api/access/"):
+                if not self.auth.enabled:
+                    return self._send(404, '{"error":"sign-in is not enabled on this server"}')
+                return access.public_post(self, path, body) or self._send(404, '{"error":"not found"}')
+            me = self._user()
+            if me is None:
+                return self._send(401, '{"error":"sign-in required"}')
+            if not self._is_admin(me):
+                return self._send(403, '{"error":"admins only"}')
+            return access.admin_post(self, me, path, body) or self._send(404, '{"error":"not found"}')
         if self._user() is None:
             return self._send(401, '{"error":"sign-in required"}')
         try:
@@ -229,10 +265,16 @@ class Handler(BaseHTTPRequestHandler):
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
-def serve(host="127.0.0.1", port=8080, users_file=None, no_auth=False, secure_cookie=False):
+def serve(host="127.0.0.1", port=8080, users_file=None, no_auth=False, secure_cookie=False, mail=None):
     store = UserStore(users_file) if users_file else UserStore()
     Handler.auth = Auth(store)
+    Handler.requests = access.new_request_store(store)
+    Handler.mailer = Mailer(mail or MailConfig())
     Handler.secure_cookie = secure_cookie
+    cfg = Handler.mailer.cfg
+    print("Email: %s" % ("via %s:%d from %s, requests to %s, links %s" % (
+        cfg.host, cfg.port, cfg.sender, ", ".join(cfg.admins) or "(no admin email)", cfg.public_url or "(relative)")
+        if cfg.enabled else "off (set AIFABRIC_SMTP_HOST / AIFABRIC_MAIL_FROM); set-password links show on /admin.html"))
     if Handler.auth.enabled:
         print("Sign-in required: %d user(s) in %s" % (len(store.load()), store.path))
     elif host not in LOOPBACK and not no_auth:

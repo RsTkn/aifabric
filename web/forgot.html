@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reset password · AI Fabric Designer</title>
+<link rel="stylesheet" href="login.css">
+</head>
+<body data-page="forgot">
+<main class="shell">
+  <section class="brand" aria-hidden="true">
+    <div class="brand-top">
+      <div class="logo"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="2.2"/><circle cx="19" cy="5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="12" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M5 7v10M5 7l7 10M5 7l14 10M19 7L5 17M19 7l-7 10M19 7v10"/></svg></div>
+      <span>AI Fabric Designer</span>
+    </div>
+    <svg id="fabric" class="fabric" viewBox="-96 0 540 300" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="brand-copy">
+      <h2>Scale-out fabrics, sized to the port.</h2>
+      <p>Rail-optimized back-end, front-end, storage and OOB networks with optics, cabling and BOM for NVIDIA and AMD GPU clusters on Supermicro Tomahawk 5 / 6.</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <form id="form" class="card" novalidate>
+      <h1>Reset your password</h1>
+      <p class="lead">Enter the email address of your account and we will send you a link to choose a new password.</p>
+      <div id="msg" class="msg" role="alert" hidden></div>
+      <div id="fields">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" maxlength="200" required autofocus>
+        <button type="submit" id="submit" class="primary"><span class="spin" aria-hidden="true"></span><span class="label">Send reset link</span></button>
+      </div>
+      <p class="foot"><a href="/login">Back to sign in</a></p>
+    </form>
+  </section>
+</main>
+<script src="fabric-art.js"></script>
+<script src="access.js"></script>
+</body>
+</html>

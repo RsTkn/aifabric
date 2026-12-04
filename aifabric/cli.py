@@ -64,7 +64,8 @@ def user_cmd(a) -> int:
     users = store.load()
     if a.action == "list":
         for n, u in sorted(users.items()):
-            print("  %-20s %s" % (n, u.get("display", "")))
+            print("  %-30s %-5s %-30s %s%s" % (n, UserStore.role_of(u), u.get("email", ""), u.get("display", ""),
+                                             "  (disabled)" if u.get("disabled") else ""))
         print("%d user(s) in %s" % (len(users), store.path))
         return 0
     if not a.name:
@@ -89,7 +90,8 @@ def user_cmd(a) -> int:
             print("passwords do not match", file=sys.stderr)
             return 1
     try:
-        store.set_password(a.name, pw, a.display)
+        store.set_password(a.name, pw, a.display,
+                           a.role or ("admin" if a.action == "add" else None), a.email.lower() if a.email else None)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 1
@@ -112,21 +114,45 @@ def main(argv=None) -> int:
     s.add_argument("--users", help="user file (default users.local.json or $AIFABRIC_USERS)")
     s.add_argument("--no-auth", action="store_true", help="allow serving without a login on a non-local host")
     s.add_argument("--secure-cookie", action="store_true", help="mark the session cookie Secure (behind HTTPS)")
+    s.add_argument("--smtp-host", help="SMTP relay for access emails ($AIFABRIC_SMTP_HOST)")
+    s.add_argument("--mail-from", help="From address ($AIFABRIC_MAIL_FROM)")
+    s.add_argument("--admin-email", help="where access requests are sent ($AIFABRIC_ADMIN_EMAIL)")
+    s.add_argument("--public-url", help="base URL for links in emails ($AIFABRIC_PUBLIC_URL)")
+    mt = sub.add_parser("mail-test", help="send a test email with the configured relay")
+    mt.add_argument("to")
+    mt.add_argument("--smtp-host")
+    mt.add_argument("--mail-from")
     sub.add_parser("catalog", help="list platforms and switches")
     u = sub.add_parser("user", help="manage web UI sign-in users")
     u.add_argument("action", choices=["add", "passwd", "del", "list"])
     u.add_argument("name", nargs="?")
     u.add_argument("--display", help="display name shown in the UI")
+    u.add_argument("--email", help="email address (sign-in name and password-reset address)")
+    u.add_argument("--role", choices=["admin", "user"], help="admin can approve access requests (add default: admin)")
     u.add_argument("--users", help="user file (default users.local.json or $AIFABRIC_USERS)")
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] not in ("design", "serve", "catalog", "user", "-h", "--help"):
+    if argv and argv[0] not in ("design", "serve", "catalog", "user", "mail-test", "-h", "--help"):
         argv.insert(0, "design")          # `python -m aifabric file.yaml` shorthand
     a = ap.parse_args(argv)
 
     if a.cmd == "serve":
         from .server import serve
-        serve(a.host, a.port, a.users, a.no_auth, a.secure_cookie)
+        from .mail import MailConfig
+        serve(a.host, a.port, a.users, a.no_auth, a.secure_cookie,
+              MailConfig(host=a.smtp_host, sender=a.mail_from, admin=a.admin_email, public_url=a.public_url))
+        return 0
+    if a.cmd == "mail-test":
+        from .mail import MailConfig, Mailer
+        m = Mailer(MailConfig(host=a.smtp_host, sender=a.mail_from))
+        try:
+            m.send_now([a.to], "AI Fabric Designer test email",
+                       "This is a test email from AI Fabric Designer on %s.\nIf you can read it, the relay works.\n"
+                       % __import__("socket").getfqdn())
+        except Exception as e:
+            print("mail-test failed via %s:%d: %s" % (m.cfg.host or "(no host)", m.cfg.port, e), file=sys.stderr)
+            return 2
+        print("sent to %s via %s:%d from %s" % (a.to, m.cfg.host, m.cfg.port, m.cfg.sender))
         return 0
     if a.cmd == "user":
         return user_cmd(a)

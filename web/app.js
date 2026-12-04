@@ -28,6 +28,13 @@ async function showUser() {
   if (!s.auth || !s.user) return;
   $("#who").textContent = s.display || s.user;
   $("#user").hidden = false;
+  if (s.role === "admin") {
+    $("#adminlink").hidden = false;
+    fetch("/api/admin/state").then((r) => r.json()).then((st) => {
+      const n = (st.requests || []).filter((r) => r.status === "pending").length;
+      if (n) $("#adminlink").insertAdjacentHTML("beforeend", `<span class="count" title="pending access requests">${n}</span>`);
+    }).catch(() => {});
+  }
   $("#logout").addEventListener("click", async () => {
     await fetch("/api/logout", { method: "POST" });
     location.href = "/login?signedout=1";

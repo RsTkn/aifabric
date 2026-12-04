@@ -27,7 +27,7 @@
 
       <div id="msg" class="msg" role="alert" hidden></div>
 
-      <label for="username">Username</label>
+      <label for="username">Email or username</label>
       <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
 
       <label for="password">Password</label>
@@ -41,10 +41,12 @@
 
       <button type="submit" id="submit" class="primary"><span class="spin" aria-hidden="true"></span><span class="label">Sign in</span></button>
 
-      <p class="foot">Forgot your password? Ask an administrator to run<br><code>python3 -m aifabric user passwd &lt;name&gt;</code></p>
+      <p class="links"><a href="/forgot.html">Forgot password?</a></p>
+      <p class="foot">New here? <a href="/request.html">Request access</a></p>
     </form>
   </section>
 </main>
+<script src="fabric-art.js"></script>
 <script src="login.js"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 # systemd unit for the AI Fabric Designer web UI behind nginx (deploy/nginx-aifabric.conf).
-# Install: sudo cp deploy/aifabric.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Install: sudo cp deploy/aifabric.env.example /etc/aifabric.env   (then edit it)
+#          sudo cp deploy/aifabric.service /etc/systemd/system/ && sudo systemctl daemon-reload
 #          sudo systemctl enable --now aifabric
 [Unit]
 Description=AI Fabric Designer web UI
@@ -15,6 +16,8 @@ ExecStart=/usr/bin/python3 -u -m aifabric serve --host 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
+# mail relay, admin email, public URL, allowed domains (see deploy/aifabric.env.example)
+EnvironmentFile=-/etc/aifabric.env
 NoNewPrivileges=true
 PrivateTmp=true
 
