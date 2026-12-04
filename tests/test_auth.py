@@ -104,6 +104,15 @@ class ServerAuthTest(unittest.TestCase):
         self.assertEqual(r.status, 401)
         self.assertIn("Too many", data["error"])
 
+    def test_lockout_is_per_client_behind_proxy(self):
+        self.store.set_password("alice", "s3cret-pass")
+        for _ in range(auth.MAX_FAILS):
+            self.login(pw="wrong-wrong", headers={"X-Real-IP": "10.9.9.9"})
+        r, data, _ = self.login(headers={"X-Real-IP": "10.9.9.9"})
+        self.assertIn("Too many", data["error"])
+        r, _, _ = self.login(headers={"X-Real-IP": "10.1.1.1"})      # another user of the same account
+        self.assertEqual(r.status, 200)
+
     def test_cross_origin_post_refused(self):
         self.store.set_password("alice", "s3cret-pass")
         r, _, _ = self.login(headers={"Origin": "http://evil.example"})

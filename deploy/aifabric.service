@@ -1,0 +1,22 @@
+# systemd unit for the AI Fabric Designer web UI behind nginx (deploy/nginx-aifabric.conf).
+# Install: sudo cp deploy/aifabric.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#          sudo systemctl enable --now aifabric
+[Unit]
+Description=AI Fabric Designer web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ratheeshg
+Group=ratheeshg
+WorkingDirectory=/home/ratheeshg/lab/ai-fabric-designer
+# local only: nginx on port 80/443 is the public entry point
+ExecStart=/usr/bin/python3 -u -m aifabric serve --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -62,6 +62,29 @@ python3 -m aifabric user list
   "Keep me signed in"); restarting the server signs everyone out. Cross-origin POSTs are refused.
 - 5 wrong passwords for one user from one IP lock that pair out for 5 minutes.
 - Behind an HTTPS reverse proxy pass `--secure-cookie` (or send `X-Forwarded-Proto: https`).
+- Behind a local reverse proxy the lockout uses the client address from its `X-Real-IP` header (trusted only
+  when the request comes from 127.0.0.1 / ::1).
+
+### Team deployment (systemd + nginx)
+
+`deploy/` runs the UI as a service on port 80 for an internal team:
+
+- `deploy/aifabric.service`: systemd unit; the app listens on 127.0.0.1:8080 only, restarts on failure and
+  starts at boot.
+- `deploy/nginx-aifabric.conf`: nginx site on port 80 for the host name(s) -> 127.0.0.1:8080, passing
+  `Host`, `X-Real-IP` and `X-Forwarded-Proto`. Add a `listen 443 ssl` server once you have a certificate.
+
+```bash
+sudo cp deploy/aifabric.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now aifabric
+sudo apt-get install -y nginx
+sudo cp deploy/nginx-aifabric.conf /etc/nginx/sites-available/aifabric
+sudo ln -s /etc/nginx/sites-available/aifabric /etc/nginx/sites-enabled/aifabric
+sudo rm -f /etc/nginx/sites-enabled/default && sudo nginx -t && sudo systemctl reload nginx
+sudo systemctl restart aifabric          # after pulling new code (user changes need no restart)
+```
+
+Edit `User`, `WorkingDirectory` and `server_name` for your host. A friendly name is a DNS CNAME to the host.
 
 Each design run writes:
 

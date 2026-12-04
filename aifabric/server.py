@@ -90,6 +90,12 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
         return origin.split("://", 1)[-1] == host
 
+    def _client_ip(self):
+        """Caller's address; behind a local reverse proxy (nginx) use the X-Real-IP it sets."""
+        peer = self.client_address[0]
+        real = (self.headers.get("X-Real-IP") or "").strip()
+        return real if real and peer in ("127.0.0.1", "::1") else peer
+
     def _redirect(self, where):
         self.send_response(302)
         self.send_header("Location", where)
@@ -138,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name or not pw:
             return self._send(400, json.dumps({"error": "Enter your username and password."}))
         try:
-            token, ttl, rec = self.auth.login(name, pw, self.client_address[0], bool(body.get("remember")))
+            token, ttl, rec = self.auth.login(name, pw, self._client_ip(), bool(body.get("remember")))
         except PermissionError as e:
             return self._send(401, json.dumps({"error": str(e)}))
         return self._send(200, json.dumps({"ok": True, "user": name, "display": rec.get("display") or name}),
