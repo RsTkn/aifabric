@@ -154,7 +154,7 @@ def backend_svg(d: Dict[str, Any]) -> str:
             yy += 30
             sp_lbl = "%d spines" % pl["spines"] if pl["tiers"] == 2 else "%d pods x %d spines" % (
                 pl["pods"], pl["spines"] // max(pl["pods"], 1))
-            out.append(_t(x + 10, yy, "%s · %s" % (sp_lbl, pl["spine_model"]), 10, INK))
+            out.append(_t(x + bw / 2, yy, "%s · %s" % (sp_lbl, pl["spine_model"]), 10, INK, "middle"))
     else:
         out.append(_t(20, y_band + 14, "Single-switch plane: every plane is one %s, no spine tier." % pl["leaf_model"],
                       12, MUTED))
@@ -418,6 +418,7 @@ def _mini_row(x, y, w, n, prefix, color):
     idx = _pick(n, 6) if n > 6 else list(range(n))
     k = len(idx)
     bw = min(34.0, (w - 3 * (k - 1)) / float(max(k, 1)))
+    x += (w - (k * bw + 3 * (k - 1))) / 2.0           # centre the row in its band
     out = []
     for i, v in enumerate(idx):
         bx = x + i * (bw + 3)
@@ -497,7 +498,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         ns = n["spines"]
         shown = _pick(ns, 10)
         sw = min(64.0, (Wd - 300) / float(len(shown)) - 8)
-        x0 = (Wd - len(shown) * (sw + 8)) / 2.0
+        row_w = len(shown) * (sw + 8) - 8
+        span = sum(i["w"] for i in items) + gap * (len(items) - 1)      # the leaf layer below, from x = 20
+        x0 = max(140.0, 20 + (span - row_w) / 2.0)                       # centred over the leaves, clear of the label
         sp_x = []
         out.append(_t(20, y_sp + 18, "Spine", 13, weight="600"))
         out.append(_t(20, y_sp + 33, "x%d %s" % (ns, n["spine_model"]), 10, MUTED))
