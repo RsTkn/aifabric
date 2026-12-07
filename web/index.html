@@ -38,6 +38,20 @@
     </fieldset>
 
     <fieldset>
+      <legend>Growth</legend>
+      <div class="row">
+        <label>Grow by <select name="growth.unit" id="growunit">
+          <option value="sus">Scalable units (SUs)</option>
+          <option value="racks" id="growracks">Racks</option>
+          <option value="nodes" id="grownodes">GPU nodes</option>
+        </select></label>
+        <label><span id="growinit">Day-1 SUs</span> <input name="growth.initial" type="number" min="1" placeholder="all"></label>
+        <label><span id="growstep">SUs per expansion</span> <input name="growth.step" type="number" min="1" placeholder="rest"></label>
+      </div>
+      <p class="hint" id="growhint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
+    </fieldset>
+
+    <fieldset>
       <legend><label class="tog"><input type="checkbox" name="backend.enabled" checked> Back-end (scale-out)</label></legend>
       <label>Leaf switch <select name="backend.leaf" data-role="leaf" data-blank="platform default"></select></label>
       <label>Spine switch <select name="backend.spine" data-role="spine" data-blank="same as leaf / platform default"></select></label>
@@ -152,20 +166,6 @@
         <label>Core <select name="inband.core" data-role="inband-core" data-default="SSE-C4632SB"></select></label>
         <label>Uplinks per access <input name="inband.uplinks_per_access" type="number" min="1" value="2"></label>
       </div>
-    </fieldset>
-
-    <fieldset>
-      <legend>Growth</legend>
-      <div class="row">
-        <label>Grow by <select name="growth.unit" id="growunit">
-          <option value="sus">Scalable units (SUs)</option>
-          <option value="racks" id="growracks">Racks</option>
-          <option value="nodes" id="grownodes">GPU nodes</option>
-        </select></label>
-        <label><span id="growinit">Day-1 SUs</span> <input name="growth.initial" type="number" min="1" placeholder="all"></label>
-        <label><span id="growstep">SUs per expansion</span> <input name="growth.step" type="number" min="1" placeholder="rest"></label>
-      </div>
-      <p class="hint" id="growhint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
     </fieldset>
 
     <fieldset>
