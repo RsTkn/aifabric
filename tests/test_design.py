@@ -473,6 +473,36 @@ class Growth(unittest.TestCase):
         self.assertFalse(run_design({"cluster": {"platform": "vr-nvl144", "racks": 56}, "backend": {"planes": 8},
                                      "growth": {"unit": "rows", "initial": 1}})["ok"])
 
+    def test_phase_view_matches_growth_plan(self):
+        full = self.plan(unit="racks", initial=10, step=14)
+        g = full["growth"]
+        for k in (1, 2):
+            d = self.plan(unit="racks", initial=10, step=14, view=k)
+            v, s = d["view"], d["summary"]
+            self.assertEqual((v["phase"], s["compute_racks"]), (k, g["phases"][k - 1]["racks_cum"]))
+            want = {}
+            for ph in g["phases"][:k]:
+                for it in ph["items"]:
+                    want[it["part"]] = want.get(it["part"], 0) + it["qty"]
+            self.assertEqual({c["part"]: c["qty"] for c in d["bom"]["consolidated"]}, want)
+            self.assertEqual(s["switch_count"], sum(q for p, q in want.items()
+                                                    if any(c["part"] == p and c["section"] == "Switches"
+                                                           for c in full["bom"]["consolidated"])))
+            self.assertEqual(s["phases"], full["summary"]["phases"])
+            self.assertTrue(d["summary"]["checks_passed"])
+        self.assertEqual(self.plan(unit="racks", initial=10, step=14, view=1)["view"]["label"], "Day-1")
+
+    def test_phase_view_last_or_bad_is_full_build(self):
+        for v in (5, 99, 0, None, "x"):
+            d = self.plan(unit="racks", initial=10, step=14, view=v)
+            self.assertIsNone(d["view"], v)
+
+    def test_phase_view_diagrams(self):
+        from aifabric.export.svg import all_svgs
+        svgs = all_svgs(self.plan(unit="racks", initial=10, step=14, view=1))
+        self.assertTrue(all("Phase view — Day-1: 10 of 56 racks" in v for v in svgs.values()))
+        self.assertIn("later phase", svgs["backend"])
+
     def test_su_bom_and_core(self):
         g = self.plan(initial_sus=2)["growth"]
         parts = {i["part"]: i["qty"] for i in g["su_bom"]}

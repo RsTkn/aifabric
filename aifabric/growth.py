@@ -191,3 +191,18 @@ def build_growth(cfg: Dict[str, Any], cl: Dict[str, Any], nets: Dict[str, Any], 
             "su_bom": _aggregate(su_lines, sp, spares_for),
             "core_bom": _aggregate(core_lines, sp, spares_for),
             "common_bom": _aggregate(common_lines, sp, spares_for)}
+
+
+def lines_through(bom_lines: List[Dict[str, Any]], growth: Dict[str, Any], cl: Dict[str, Any],
+                  k: int) -> List[Dict[str, Any]]:
+    """BOM lines installed once phases 1..k are built (cumulative; core and common are day 1)."""
+    ph, geo = growth["phases"][k - 1], growth["su"]
+    frac = {"sus": ph["sus_cum"] / float(geo["num_su"]), "nodes": ph["nodes_cum"] / float(cl["nodes"]),
+            "racks": ph["racks_cum"] / float(cl["racks"])}
+    out = []
+    for ln in bom_lines:
+        d = ln.get("driver", "common")
+        q = _cum(ln["qty"], frac[d], ln.get("unit", 1)) if d in PER_SU else ln["qty"]
+        if q:
+            out.append(dict(ln, qty=q))
+    return out

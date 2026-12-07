@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from .catalog import Catalog, CatalogError
 from .clos import DesignError, ceil_div, leaf_plan, link_group, nic_end, plane_capacity, \
     size_backend_plane, size_ethernet_fabric, spine_group, su_nodes_for, switch_end
-from .growth import build_growth
+from .growth import build_growth, lines_through
 from .optics import fmt_speed, items_for_link_group
 
 DEFAULTS: Dict[str, Any] = {
@@ -75,7 +75,8 @@ DEFAULTS: Dict[str, Any] = {
     # layout: hall model for rack positions and cable lengths (see aifabric/layout.py DEFAULTS)
     "layout": {},
     # growth: phases [{name, sus|racks|nodes}] or unit (sus|racks|nodes) + initial + step; default = one full build
-    "growth": {"phases": None, "unit": "sus", "initial": None, "step": None, "initial_sus": None, "step_sus": None},
+    "growth": {"phases": None, "unit": "sus", "initial": None, "step": None, "initial_sus": None, "step_sus": None,
+               "view": None},   # view: show summary / BOM / topology as built through phase N (None = full build)
 }
 
 
@@ -1101,7 +1102,11 @@ def build_bom(cfg, cat, nets: Dict[str, Dict[str, Any]], cl, lengths=None) -> Di
                           "qty": cl["nodes"], "notes": "per node (usually ships with the server)",
                           "driver": "nodes", "unit": 1})
 
-    # consolidate
+    return dict(consolidate(lines, cfg, cat), warnings=warnings)
+
+
+def consolidate(lines: List[Dict[str, Any]], cfg, cat) -> Dict[str, Any]:
+    """One row per part with spares and prices (used for the full BOM and for phase views)."""
     sp = cfg["spares"]
     cons: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     order = ["Switches", "Software", "Optics", "Cables", "NICs", "Infrastructure"]
@@ -1129,8 +1134,37 @@ def build_bom(cfg, cat, nets: Dict[str, Dict[str, Any]], cl, lengths=None) -> Di
         else:
             total_known += c["ext_price"]
         c["networks"] = ", ".join(c["networks"])
-    return {"lines": lines, "consolidated": list(cons.values()), "warnings": warnings,
+    return {"lines": lines, "consolidated": list(cons.values()),
             "priced_total": round(total_known, 2), "unpriced_lines": missing_price}
+
+
+def phase_view(cfg, cat, cl, growth, bom, summary) -> Optional[Dict[str, Any]]:
+    """growth.view = N: swap in the BOM and summary for what is installed through phase N (in place)."""
+    try:
+        k = int((cfg.get("growth") or {}).get("view") or 0)
+    except (TypeError, ValueError):
+        k = 0
+    phases = growth["phases"]
+    if k < 1 or k >= len(phases):           # last phase = full build
+        return None
+    ph = phases[k - 1]
+    vb = dict(consolidate(lines_through(bom["lines"], growth, cl, k), cfg, cat), warnings=bom["warnings"])
+    sw: "OrderedDict[str, int]" = OrderedDict()
+    for c in vb["consolidated"]:
+        if c["section"] == "Switches":
+            sw[c["part"]] = c["qty"]
+    summary.update({
+        "gpus": ph["gpus_cum"], "nodes": ph["nodes_cum"], "compute_racks": ph["racks_cum"],
+        "backend_bandwidth_tbps": round(summary["backend_bandwidth_tbps"] * ph["nodes_cum"] / float(cl["nodes"]), 1),
+        "switch_count": sum(sw.values()), "switches_by_model": sw,
+        "switch_ru": sum(q * cat.switch(m).ru for m, q in sw.items()),
+        "optics_total": sum(c["total"] for c in vb["consolidated"] if c["section"] == "Optics"),
+        "cables_total": sum(c["total"] for c in vb["consolidated"] if c["section"] == "Cables")})
+    label = phases[0]["name"] if k == 1 else "%s through %s" % (phases[0]["name"], ph["name"])
+    return {"phase": k, "name": ph["name"], "label": label, "bom": vb,
+            "sus_cum": ph["sus_cum"], "nodes_cum": ph["nodes_cum"], "racks_cum": ph["racks_cum"],
+            "gpus_cum": ph["gpus_cum"], "num_su": growth["su"]["num_su"], "nodes_total": cl["nodes"],
+            "racks_total": cl["racks"], "gpus_total": cl["gpus"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1339,7 +1373,14 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
     ]
     summary["phases"] = len(growth["phases"])
     summary["su_count"] = growth["su"]["num_su"]
+    view = phase_view(cfg, cat, cl, growth, bom, summary)
+    if view:
+        bom = view.pop("bom")
+        assumptions.insert(0, "Phase view: %s. Summary, BOM and topology show what is installed through that "
+                              "phase (spines and core for the full build, spares on the installed quantity); "
+                              "the Growth tab still lists every phase." % view["label"])
     return {"ok": True, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "config": cfg, "cluster": {k: v for k, v in cl.items() if k != "platform"},
             "platform": p, "summary": summary, "networks": nets, "bom": bom, "growth": growth, "layout": layout,
+            "view": view,
             "checks": checks, "assumptions": assumptions}

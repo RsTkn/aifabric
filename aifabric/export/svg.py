@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Tuple
 from xml.sax.saxutils import escape
 
@@ -183,6 +184,7 @@ def backend_svg(d: Dict[str, Any]) -> str:
             continue
         n_s = min(su_nodes, cl["nodes"] - s * su_nodes)
         racks_s = int(math.ceil(n_s / float(npr)))
+        su_start, anchor_start = len(out), len(anchors)
         out.append(_r(x, y_su, su_w, su_h, "#f8fafc", "#94a3b8", 1.2, 8))
         lbl = "SU %d" % (s + 1) if num_su > 1 else "Whole cluster (one SU)"
         out.append(_t(x + 10, y_su + 18, lbl, 13, weight="700"))
@@ -229,6 +231,23 @@ def backend_svg(d: Dict[str, Any]) -> str:
             out.append(_t(lx0 + nr * (rw + 3) + 4, rack_y + 19, "+%d" % (racks_s - nr), 10, MUTED))
         out.append(_t(lx0, rack_y + 46, "Compute racks (%d %ss/rack); bars = NIC cages, coloured by rail" % (npr, term),
                       9, MUTED))
+        view = d.get("view")
+        if view:                                   # phase view: fade what is not built yet
+            dep_n = max(0, min(n_s, view["nodes_cum"] - s * su_nodes))
+            dep_r = int(math.ceil(dep_n / float(npr)))
+            if not dep_n:
+                del anchors[anchor_start:]             # no spine links drawn to an SU that is not built
+                out.insert(su_start, '<g opacity="0.28">')
+                out.append('</g>')
+                out.append(_t(x + su_w - 10, y_su + 18, "later phase", 11, MUTED, "end", "700"))
+            else:
+                if dep_r < racks_s:
+                    shown_dep = min(dep_r, nr)
+                    ox = lx0 + shown_dep * (rw + 3) - 1.5
+                    out.append(_r(ox, rack_y - 2, lx0 + lw_all - ox, 34, "#ffffff", "none", 0, 2, op=0.72))
+                out.append(_t(x + su_w - 10, y_su + 18, "%s: %d of %d rack%s" % (
+                    view["name"] if view["phase"] == 1 else "built", dep_r, racks_s, "" if racks_s == 1 else "s"),
+                    11, "#15803d", "end", "700"))
         x += su_w + gap
 
     # spine links: each SU's plane row -> that plane's band
@@ -806,7 +825,37 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
     return "".join(out)
 
 
+def view_note(d: Dict[str, Any]) -> str:
+    v = d.get("view")
+    if not v:
+        return ""
+    return ("%s: %s of %s racks, %s of %s %ss, %d of %d SU(s) started — spines and core shown for the full build" % (
+        v["label"], format(v["racks_cum"], ","), format(v["racks_total"], ","), format(v["nodes_cum"], ","),
+        format(v["nodes_total"], ","), node_term(d), v["sus_cum"], v["num_su"]))
+
+
+def _with_banner(svg: str, text: str) -> str:
+    """Add a phase-view strip above a diagram (grows the canvas by 30 px)."""
+    m = re.match(r'(<svg[^>]*viewBox="0 0 )(\d+(?:\.\d+)?) (\d+(?:\.\d+)?)("[^>]*>)', svg)
+    if not m:
+        return svg
+    w, h = float(m.group(2)), float(m.group(3))
+    head = m.group(1) + "%g %g" % (w, h + 30) + m.group(4)
+    head = re.sub(r'height="%s"' % re.escape(m.group(3)), 'height="%g"' % (h + 30), head, count=1)
+    band = (_r(0, 0, w, 26, "#ecfdf5", "#16a34a", 1, 0) +
+            _t(12, 17, "Phase view — " + text, 11.5, "#166534", weight="700"))
+    body = svg[m.end():]
+    body = body[:body.rfind("</svg>")]
+    return head + band + '<g transform="translate(0,30)">' + body + "</g></svg>"
+
+
 def all_svgs(d: Dict[str, Any]) -> Dict[str, str]:
+    out = _all_svgs(d)
+    note = view_note(d)
+    return {k: _with_banner(v, note) for k, v in out.items()} if note else out
+
+
+def _all_svgs(d: Dict[str, Any]) -> Dict[str, str]:
     out = {}
     if d.get("layout") and "options" in d["layout"]:
         out["floorplan"] = floorplan_svg(d)

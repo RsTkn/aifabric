@@ -79,3 +79,7 @@ button.ghost { border-color: transparent; background: none; }
 .by { color: var(--muted); font-size: 11px; }
 tr.hl td { background: #fffbeb; }
 .empty { color: var(--muted); margin: 4px 0; }
+
+/* Growth > Show results for: phase view note above the summary cards */
+.viewnote { background: #ecfdf5; border: 1px solid #86efac; color: #166534; border-radius: 8px;
+  padding: 8px 12px; margin-bottom: 12px; font-size: 13px; font-weight: 500; }

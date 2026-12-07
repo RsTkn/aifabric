@@ -48,6 +48,9 @@
         <label><span id="growinit">Day-1 SUs</span> <input name="growth.initial" type="number" min="1" placeholder="all"></label>
         <label><span id="growstep">SUs per expansion</span> <input name="growth.step" type="number" min="1" placeholder="rest"></label>
       </div>
+      <div class="row">
+        <label>Show results for <select name="growth.view" id="growview"><option value="">Full build (all phases)</option></select></label>
+      </div>
       <p class="hint" id="growhint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
     </fieldset>
 
@@ -208,6 +211,7 @@
 
   <section id="out">
     <div id="err" class="err" hidden></div>
+    <div id="viewnote" class="viewnote" role="status" hidden></div>
     <div id="cards" class="cards"></div>
     <div class="dl" id="dl" hidden>
       Download:

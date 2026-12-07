@@ -198,14 +198,30 @@ function table(headers, rows, numeric = []) {
 }
 const notes = (arr, warn = []) => `<ul class="notes">${arr.map((n) => `<li>${esc(n)}</li>`).join("")}${warn.map((n) => `<li class="warn">${esc(n)}</li>`).join("")}</ul>`;
 
+// Growth > Show results for: one entry per phase before the last (the last phase is the full build)
+function fillViews(d) {
+  const sel = $("#growview"), want = d.view ? String(d.view.phase) : "";
+  const ph = d.growth ? d.growth.phases : [];
+  const opts = [["", "Full build (all phases)"]].concat(ph.slice(0, -1).map((p, i) =>
+    [String(i + 1), i === 0 ? `${p.name} only` : `${ph[0].name} through ${p.name}`]));
+  sel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+  sel.value = want;
+  sel.disabled = opts.length < 2;
+}
+
 function render(d) {
   const s = d.summary;
   const cards = [
     ["GPUs", s.gpus], ["Nodes / trays", s.nodes], ["Compute racks", s.compute_racks],
     ["Back-end", `${s.backend_planes}P · ${s.backend_tiers}-tier`], ["Injection Tb/s", s.backend_bandwidth_tbps],
-    ["SUs · phases", `${s.su_count} · ${s.phases}`],
+    ["Scalable units", s.su_count], ["Growth phases", s.phases],
     ["Switches", s.switch_count], ["Network racks", s.network_racks], ["Optics", s.optics_total], ["Cables", s.cables_total],
   ];
+  fillViews(d);
+  const v = d.view;
+  $("#viewnote").hidden = !v;
+  if (v) $("#viewnote").textContent = `Showing ${v.label}: ${fmt(v.racks_cum)} of ${fmt(v.racks_total)} racks, ${fmt(v.gpus_cum)} of ${fmt(v.gpus_total)} GPUs. ` +
+    "Summary, BOM, topology and downloads cover what is installed through this phase; spines and core are sized for the full build.";
   $("#cards").innerHTML = cards.map(([k, v]) => `<div class="card"><div class="v">${fmt(v)}</div><div class="k">${esc(k)}</div></div>`).join("") +
     `<div class="card ${s.checks_passed ? "ok" : "bad"}"><div class="v">${s.checks_passed ? "PASS" : "FAIL"}</div><div class="k">Validation</div></div>`;
 

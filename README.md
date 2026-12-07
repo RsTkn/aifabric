@@ -277,6 +277,11 @@ Racks and nodes do not have to fill an SU. The phase that starts an SU buys all 
 leaves (so later phases only plug in), while NIC optics, compute-side cables and per-rack OOB items follow the
 racks and nodes actually deployed. The phase plan shows SUs, racks and nodes added and the running totals.
 
+`growth.view: N` (web UI: Growth > **Show results for**, e.g. "Day-1 only" or "Day-1 through Expansion 2") shows the
+summary, BOM, topology diagrams and every download as built through phase N. Spines and core stay at the full
+build; a green "Phase view" strip marks the diagrams and SUs not yet built are faded. The Growth tab always lists
+every phase.
+
 Policy: spines and super-spines are sized for the target and deployed on day 1, so adding an SU never re-cables
 existing leaves. Each BOM line is tagged with a **scope**:
 

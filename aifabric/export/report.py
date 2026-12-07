@@ -21,6 +21,10 @@ def to_markdown(d: Dict[str, Any]) -> str:
     if cfg["project"].get("customer"):
         L.append("**Customer:** %s  " % cfg["project"]["customer"])
     L.append("_Generated %s by ai-fabric-designer_\n" % d["generated"])
+    if d.get("view"):
+        from .svg import view_note
+        L.append("> **Phase view — %s.** Summary, BOM and diagrams cover what is installed through this phase; "
+                 "the growth plan (6b) lists every phase.\n" % view_note(d))
 
     L.append("## 1. Design summary\n")
     L.append(_table(["Item", "Value"], [
