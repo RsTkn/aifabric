@@ -270,7 +270,7 @@ growth:
     - {name: Expansion 1, racks: 14}
     - {name: Expansion 2, nodes: 36}
   # or: unit: racks, initial: 10, step: 4   (unit = sus | racks | nodes; web UI: Growth > Grow by,
-  #  where "GPU nodes" is offered for HGX / OAM server designs and rack-scale platforms grow by SU or rack)
+  #  where HGX / OAM server designs grow by SU or GPU node and rack-scale platforms by SU or rack)
 ```
 
 Racks and nodes do not have to fill an SU. The phase that starts an SU buys all of that SU's back-end

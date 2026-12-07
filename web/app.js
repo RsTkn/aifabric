@@ -111,13 +111,14 @@ function showSwitch() {
 }
 
 // growth: label the day-1 / expansion inputs in the chosen unit
-// growth: "GPU nodes" is for HGX / OAM server designs; rack-scale platforms (NVL72/NVL144/Helios) grow by SU or rack
+// growth: HGX / OAM server designs grow by SU or GPU node; rack-scale platforms (NVL72/NVL144/Helios) by SU or rack
 function showGrowth() {
   const p = CAT.platforms.find((x) => x.key === $("#platform").value);
   const rackScale = !!(p && p.node_term);
-  const sel = $("#growunit"), opt = $("#grownodes");
-  opt.hidden = opt.disabled = rackScale;
-  if (rackScale && sel.value === "nodes") { sel.value = "racks"; schedule(); }
+  const sel = $("#growunit"), nodes = $("#grownodes"), racks = $("#growracks");
+  nodes.hidden = nodes.disabled = rackScale;
+  racks.hidden = racks.disabled = !rackScale;
+  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) { sel.value = rackScale ? "racks" : "nodes"; schedule(); }
   const u = sel.value;
   const word = { sus: "SUs", racks: "racks", nodes: "GPU nodes" }[u];
   $("#growinit").textContent = `Day-1 ${word}`;
