@@ -493,7 +493,7 @@ class Growth(unittest.TestCase):
         self.assertEqual(self.plan(unit="racks", initial=10, step=14, view=1)["view"]["label"], "Day-1")
 
     def test_phase_view_last_or_bad_is_full_build(self):
-        for v in (5, 99, 0, None, "x"):
+        for v in (5, 99, 0, None, "x", "9 only", "5"):
             d = self.plan(unit="racks", initial=10, step=14, view=v)
             self.assertIsNone(d["view"], v)
 
@@ -501,6 +501,29 @@ class Growth(unittest.TestCase):
         from aifabric.export.svg import all_svgs
         svgs = all_svgs(self.plan(unit="racks", initial=10, step=14, view=1))
         self.assertTrue(all("Phase view — Day-1: 10 of 56 racks" in v for v in svgs.values()))
+        self.assertIn("later phase", svgs["backend"])
+
+    def test_single_phase_view_matches_growth_plan(self):
+        full = self.plan(unit="racks", initial=10, step=14)
+        g = full["growth"]
+        for k in (2, 3, 4):
+            for v in ("%d only" % k, "only %d" % k):
+                d = self.plan(unit="racks", initial=10, step=14, view=v)
+                vw, s = d["view"], d["summary"]
+                ph = g["phases"][k - 1]
+                self.assertEqual((vw["phase"], vw["mode"]), (k, "only"))
+                self.assertEqual(vw["label"], ph["name"] + " only")
+                self.assertEqual(s["compute_racks"], ph["racks_added"])
+                self.assertEqual(s["gpus"], ph["gpus_cum"] - g["phases"][k - 2]["gpus_cum"])
+                self.assertEqual({c["part"]: c["qty"] for c in d["bom"]["consolidated"]},
+                                 {it["part"]: it["qty"] for it in ph["items"]})
+                self.assertEqual(s["switch_count"], ph["switch_count_added"])
+        self.assertEqual(self.plan(unit="racks", initial=10, step=14, view="1 only")["view"]["mode"], "through")
+
+    def test_single_phase_view_diagrams(self):
+        from aifabric.export.svg import all_svgs
+        svgs = all_svgs(self.plan(unit="racks", initial=10, step=14, view="2 only"))
+        self.assertTrue(all("Phase view — Expansion 1 only: adds 14 rack(s)" in v for v in svgs.values()))
         self.assertIn("later phase", svgs["backend"])
 
     def test_grow_by_gpus_and_day1_too_big(self):

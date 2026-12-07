@@ -63,7 +63,8 @@ def _summary_lines(d: Dict[str, Any]) -> List[str]:
         format(s["switch_count"], ","), ", ".join("%s x%d" % kv for kv in s["switches_by_model"].items()),
         format(s["optics_total"], ","), format(s["cables_total"], ","), format(s["network_racks"], ",")))
     if d.get("view"):
-        out.append("Phase view: %s through this phase" % d["view"]["label"])
+        out.append("Phase view: %s (%s)" % (d["view"]["label"], "only what this phase adds"
+                                            if d["view"].get("mode") == "only" else "installed through this phase"))
     return out
 
 

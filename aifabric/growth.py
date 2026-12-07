@@ -205,15 +205,25 @@ def build_growth(cfg: Dict[str, Any], cl: Dict[str, Any], nets: Dict[str, Any], 
 
 
 def lines_through(bom_lines: List[Dict[str, Any]], growth: Dict[str, Any], cl: Dict[str, Any],
-                  k: int) -> List[Dict[str, Any]]:
-    """BOM lines installed once phases 1..k are built (cumulative; core and common are day 1)."""
-    ph, geo = growth["phases"][k - 1], growth["su"]
-    frac = {"sus": ph["sus_cum"] / float(geo["num_su"]), "nodes": ph["nodes_cum"] / float(cl["nodes"]),
-            "racks": ph["racks_cum"] / float(cl["racks"])}
+                  k: int, start: int = 0) -> List[Dict[str, Any]]:
+    """BOM lines installed by phases start+1..k (start=0: cumulative through phase k; core and common
+    are day 1, so they only count when start is 0)."""
+    geo = growth["su"]
+
+    def frac(j):
+        if j < 1:
+            return {"sus": 0.0, "nodes": 0.0, "racks": 0.0}
+        ph = growth["phases"][j - 1]
+        return {"sus": ph["sus_cum"] / float(geo["num_su"]), "nodes": ph["nodes_cum"] / float(cl["nodes"]),
+                "racks": ph["racks_cum"] / float(cl["racks"])}
+    hi, lo = frac(k), frac(start)
     out = []
     for ln in bom_lines:
-        d = ln.get("driver", "common")
-        q = _cum(ln["qty"], frac[d], ln.get("unit", 1)) if d in PER_SU else ln["qty"]
+        d, unit = ln.get("driver", "common"), ln.get("unit", 1)
+        if d in PER_SU:
+            q = _cum(ln["qty"], hi[d], unit) - _cum(ln["qty"], lo[d], unit)
+        else:
+            q = ln["qty"] if start == 0 else 0
         if q:
             out.append(dict(ln, qty=q))
     return out

@@ -280,8 +280,10 @@ racks and nodes actually deployed. The phase plan shows SUs, racks and nodes add
 
 `growth.view: N` (web UI: Growth > **Show results for**, e.g. "Day-1 only" or "Day-1 through Expansion 2") shows the
 summary, BOM, topology diagrams and every download as built through phase N. Spines and core stay at the full
-build; a green "Phase view" strip marks the diagrams and SUs not yet built are faded. The Growth tab always lists
-every phase.
+build; a green "Phase view" strip marks the diagrams and SUs not yet built are faded. `growth.view: "N only"`
+(web UI: e.g. "Expansion 1 only") shows just what phase N adds: its racks, nodes, leaves, optics and cables, with
+spares on those quantities; spines, core and common items are Day-1 purchases, so they appear only in "Day-1 only".
+Its diagrams fade SUs from earlier and later phases. The Growth tab always lists every phase.
 
 Policy: spines and super-spines are sized for the target and deployed on day 1, so adding an SU never re-cables
 existing leaves. Each BOM line is tagged with a **scope**:

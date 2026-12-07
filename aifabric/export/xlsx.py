@@ -42,7 +42,9 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
     ws.append(["Generated", d["generated"]])
     if d.get("view"):
         from .svg import view_note
-        ws.append(["Phase view", view_note(d) + ". Summary and BOM cover what is installed through this phase."])
+        ws.append(["Phase view", view_note(d) + (". Summary and BOM cover only what this phase adds."
+                                                if d["view"].get("mode") == "only" else
+                                                ". Summary and BOM cover what is installed through this phase.")])
     ws.append([])
     rows = [["GPU platform", s["platform"]], ["GPUs", s["gpus"]], ["Nodes / trays", s["nodes"]],
             ["Compute racks", s["compute_racks"]], ["Back-end planes", s["backend_planes"]],

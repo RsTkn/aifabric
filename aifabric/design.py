@@ -4,8 +4,9 @@ from __future__ import annotations
 import copy
 import datetime
 import math
+import re
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .catalog import Catalog, CatalogError
 from .clos import DesignError, ceil_div, leaf_plan, link_group, nic_end, plane_capacity, \
@@ -76,7 +77,7 @@ DEFAULTS: Dict[str, Any] = {
     "layout": {},
     # growth: phases [{name, sus|racks|nodes}] or unit (sus|racks|nodes) + initial + step; default = one full build
     "growth": {"phases": None, "unit": "sus", "initial": None, "step": None, "initial_sus": None, "step_sus": None,
-               "view": None},   # view: show summary / BOM / topology as built through phase N (None = full build)
+               "view": None},   # view: N = summary / BOM / topology through phase N; "N only" = what phase N adds; None = full build
 }
 
 
@@ -1138,32 +1139,54 @@ def consolidate(lines: List[Dict[str, Any]], cfg, cat) -> Dict[str, Any]:
             "priced_total": round(total_known, 2), "unpriced_lines": missing_price}
 
 
+def parse_view(v) -> Tuple[int, bool]:
+    """growth.view: N = everything through phase N; "N only" = just what phase N adds."""
+    if v is None or isinstance(v, bool):
+        return 0, False
+    if isinstance(v, int):
+        return v, False
+    m = re.match(r"\s*(?:only\s*)?(\d+)\s*(only)?\s*$", str(v), re.I)
+    if not m:
+        return 0, False
+    return int(m.group(1)), bool(m.group(2)) or str(v).strip().lower().startswith("only")
+
+
 def phase_view(cfg, cat, cl, growth, bom, summary) -> Optional[Dict[str, Any]]:
-    """growth.view = N: swap in the BOM and summary for what is installed through phase N (in place)."""
-    try:
-        k = int((cfg.get("growth") or {}).get("view") or 0)
-    except (TypeError, ValueError):
-        k = 0
+    """growth.view: swap in the BOM and summary for what is installed through phase N, or for what
+    phase N alone adds ("N only"), in place."""
+    k, only = parse_view((cfg.get("growth") or {}).get("view"))
     phases = growth["phases"]
-    if k < 1 or k >= len(phases):           # last phase = full build
+    if k == 1:
+        only = False                        # Day-1 only and Day-1 through Day-1 are the same thing
+    if k < 1 or k > len(phases) or (k == len(phases) and not only):   # through the last phase = full build
         return None
     ph = phases[k - 1]
-    vb = dict(consolidate(lines_through(bom["lines"], growth, cl, k), cfg, cat), warnings=bom["warnings"])
+    start = k - 1 if only else 0
+    pv = phases[start - 1] if start else {"nodes_cum": 0, "racks_cum": 0, "gpus_cum": 0, "sus_cum": 0}
+    vb = dict(consolidate(lines_through(bom["lines"], growth, cl, k, start), cfg, cat), warnings=bom["warnings"])
     sw: "OrderedDict[str, int]" = OrderedDict()
     for c in vb["consolidated"]:
         if c["section"] == "Switches":
             sw[c["part"]] = c["qty"]
+    nodes_v = ph["nodes_cum"] - pv["nodes_cum"]
     summary.update({
-        "gpus": ph["gpus_cum"], "nodes": ph["nodes_cum"], "compute_racks": ph["racks_cum"],
-        "backend_bandwidth_tbps": round(summary["backend_bandwidth_tbps"] * ph["nodes_cum"] / float(cl["nodes"]), 1),
+        "gpus": ph["gpus_cum"] - pv["gpus_cum"], "nodes": nodes_v,
+        "compute_racks": ph["racks_cum"] - pv["racks_cum"],
+        "backend_bandwidth_tbps": round(summary["backend_bandwidth_tbps"] * nodes_v / float(cl["nodes"]), 1),
         "switch_count": sum(sw.values()), "switches_by_model": sw,
         "switch_ru": sum(q * cat.switch(m).ru for m, q in sw.items()),
         "optics_total": sum(c["total"] for c in vb["consolidated"] if c["section"] == "Optics"),
         "cables_total": sum(c["total"] for c in vb["consolidated"] if c["section"] == "Cables")})
-    label = phases[0]["name"] if k == 1 else "%s through %s" % (phases[0]["name"], ph["name"])
-    return {"phase": k, "name": ph["name"], "label": label, "bom": vb,
+    if only:
+        label = "%s only" % ph["name"]
+    else:
+        label = phases[0]["name"] if k == 1 else "%s through %s" % (phases[0]["name"], ph["name"])
+    return {"phase": k, "mode": "only" if only else "through", "name": ph["name"], "label": label, "bom": vb,
             "sus_cum": ph["sus_cum"], "nodes_cum": ph["nodes_cum"], "racks_cum": ph["racks_cum"],
-            "gpus_cum": ph["gpus_cum"], "num_su": growth["su"]["num_su"], "nodes_total": cl["nodes"],
+            "gpus_cum": ph["gpus_cum"], "nodes_from": pv["nodes_cum"], "racks_from": pv["racks_cum"],
+            "gpus_from": pv["gpus_cum"], "sus_from": pv["sus_cum"], "nodes_added": nodes_v,
+            "racks_added": ph["racks_cum"] - pv["racks_cum"], "gpus_added": ph["gpus_cum"] - pv["gpus_cum"],
+            "num_su": growth["su"]["num_su"], "nodes_total": cl["nodes"],
             "racks_total": cl["racks"], "gpus_total": cl["gpus"]}
 
 
@@ -1376,9 +1399,14 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
     view = phase_view(cfg, cat, cl, growth, bom, summary)
     if view:
         bom = view.pop("bom")
-        assumptions.insert(0, "Phase view: %s. Summary, BOM and topology show what is installed through that "
-                              "phase (spines and core for the full build, spares on the installed quantity); "
-                              "the Growth tab still lists every phase." % view["label"])
+        if view["mode"] == "only":
+            assumptions.insert(0, "Phase view: %s. Summary, BOM and topology show only what this phase adds "
+                                  "(spines, core and common items are bought on Day-1, spares on the added "
+                                  "quantity); the Growth tab still lists every phase." % view["label"])
+        else:
+            assumptions.insert(0, "Phase view: %s. Summary, BOM and topology show what is installed through that "
+                                  "phase (spines and core for the full build, spares on the installed quantity); "
+                                  "the Growth tab still lists every phase." % view["label"])
     return {"ok": True, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "config": cfg, "cluster": {k: v for k, v in cl.items() if k != "platform"},
             "platform": p, "summary": summary, "networks": nets, "bom": bom, "growth": growth, "layout": layout,

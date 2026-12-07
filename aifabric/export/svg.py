@@ -232,22 +232,34 @@ def backend_svg(d: Dict[str, Any]) -> str:
         out.append(_t(lx0, rack_y + 46, "Compute racks (%d %ss/rack); bars = NIC cages, coloured by rail" % (npr, term),
                       9, MUTED))
         view = d.get("view")
-        if view:                                   # phase view: fade what is not built yet
+        if view:                                   # phase view: fade what is not in it
             dep_n = max(0, min(n_s, view["nodes_cum"] - s * su_nodes))
             dep_r = int(math.ceil(dep_n / float(npr)))
-            if not dep_n:
-                del anchors[anchor_start:]             # no spine links drawn to an SU that is not built
+            only = view.get("mode") == "only"
+            pre_n = max(0, min(n_s, view.get("nodes_from", 0) - s * su_nodes)) if only else 0
+            pre_r = pre_n // npr                   # racks finished before this phase (a part-filled rack is in it)
+            if not dep_n or pre_n >= n_s:
+                del anchors[anchor_start:]             # no spine links drawn to an SU outside the view
                 out.insert(su_start, '<g opacity="0.28">')
                 out.append('</g>')
-                out.append(_t(x + su_w - 10, y_su + 18, "later phase", 11, MUTED, "end", "700"))
+                out.append(_t(x + su_w - 10, y_su + 18, "earlier phase" if dep_n else "later phase",
+                              11, MUTED, "end", "700"))
             else:
                 if dep_r < racks_s:
                     shown_dep = min(dep_r, nr)
                     ox = lx0 + shown_dep * (rw + 3) - 1.5
                     out.append(_r(ox, rack_y - 2, lx0 + lw_all - ox, 34, "#ffffff", "none", 0, 2, op=0.72))
-                out.append(_t(x + su_w - 10, y_su + 18, "%s: %d of %d rack%s" % (
-                    view["name"] if view["phase"] == 1 else "built", dep_r, racks_s, "" if racks_s == 1 else "s"),
-                    11, "#15803d", "end", "700"))
+                if pre_r:
+                    ex = lx0 + min(pre_r, nr) * (rw + 3) - 1.5
+                    out.append(_r(lx0 - 1.5, rack_y - 2, ex - lx0 + 1.5, 34, "#ffffff", "none", 0, 2, op=0.72))
+                if only:
+                    txt = "%s: rack%s %s of %d" % (
+                        view["name"], "" if dep_r - pre_r == 1 else "s",
+                        str(dep_r) if dep_r - pre_r == 1 else "%d-%d" % (pre_r + 1, dep_r), racks_s)
+                else:
+                    txt = "%s: %d of %d rack%s" % (view["name"] if view["phase"] == 1 else "built", dep_r,
+                                                   racks_s, "" if racks_s == 1 else "s")
+                out.append(_t(x + su_w - 10, y_su + 18, txt, 11, "#15803d", "end", "700"))
         x += su_w + gap
 
     # spine links: each SU's plane row -> that plane's band
@@ -832,6 +844,11 @@ def view_note(d: Dict[str, Any]) -> str:
     v = d.get("view")
     if not v:
         return ""
+    if v.get("mode") == "only":
+        return ("%s: adds %s rack(s) and %s %ss (%s-%s of %s %ss) — spines and core were installed on Day-1" % (
+            v["label"], format(v["racks_added"], ","), format(v["nodes_added"], ","), node_term(d),
+            format(v["nodes_from"] + 1, ","), format(v["nodes_cum"], ","), format(v["nodes_total"], ","),
+            node_term(d)))
     return ("%s: %s of %s racks, %s of %s %ss, %d of %d SU(s) started — spines and core shown for the full build" % (
         v["label"], format(v["racks_cum"], ","), format(v["racks_total"], ","), format(v["nodes_cum"], ","),
         format(v["nodes_total"], ","), node_term(d), v["sus_cum"], v["num_su"]))
