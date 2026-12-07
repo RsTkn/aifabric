@@ -157,10 +157,15 @@
     <fieldset>
       <legend>Growth</legend>
       <div class="row">
-        <label>Day-1 SUs <input name="growth.initial_sus" type="number" min="1" placeholder="all"></label>
-        <label>SUs per expansion <input name="growth.step_sus" type="number" min="1" placeholder="rest"></label>
+        <label>Grow by <select name="growth.unit" id="growunit">
+          <option value="sus">Scalable units (SUs)</option>
+          <option value="racks">Racks</option>
+          <option value="nodes" id="grownodes">Nodes</option>
+        </select></label>
+        <label><span id="growinit">Day-1 SUs</span> <input name="growth.initial" type="number" min="1" placeholder="all"></label>
+        <label><span id="growstep">SUs per expansion</span> <input name="growth.step" type="number" min="1" placeholder="rest"></label>
       </div>
-      <p class="hint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
+      <p class="hint" id="growhint">Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU.</p>
     </fieldset>
 
     <fieldset>

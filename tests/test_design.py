@@ -449,6 +449,30 @@ class Growth(unittest.TestCase):
         g = self.plan(phases=[{"sus": 3}, {"sus": 3}])["growth"]
         self.assertEqual([p["sus_added"] for p in g["phases"]], [3, 1])
 
+    def test_grow_by_racks(self):
+        d = self.plan(unit="racks", initial=10, step=4)
+        g = d["growth"]
+        self.assertEqual([p["racks_added"] for p in g["phases"]], [10] + [4] * 11 + [2])
+        self.assertEqual(g["phases"][-1]["name"], "Expansion 12")
+        self.assertEqual([p["sus_added"] for p in g["phases"]][:3], [1, 0, 1])     # 10 starts SU1, 14 fills it, 18 starts SU2
+        self.assertIn("SU 1 partly filled (180 of 252 nodes)", g["phases"][0]["note"])
+        self.assertTrue(all(c["ok"] for c in d["checks"] if "Growth" in c["check"]))
+        leaves_su = 8 * d["networks"]["backend"]["rails_per_plane"]
+        spines = 8 * d["networks"]["backend"]["plane"]["spines"]
+        self.assertEqual(g["phases"][0]["switches_added"]["SSE-T8264S"], spines + leaves_su)
+        self.assertNotIn("SSE-T8264S", g["phases"][1]["switches_added"])           # fills SU 1: no new leaves
+
+    def test_grow_by_nodes(self):
+        g = self.plan(unit="nodes", initial=100)["growth"]
+        self.assertEqual([p["nodes_added"] for p in g["phases"]], [100, 56 * 18 - 100])
+        self.assertEqual(g["phases"][0]["racks_cum"], 6)                            # 100 trays -> 6 racks started
+        g = self.plan(phases=[{"nodes": 36}, {"racks": 12}, {"sus": 1}])["growth"]
+        self.assertEqual([p["nodes_cum"] for p in g["phases"]], [36, 252, 504, 1008])
+
+    def test_bad_unit(self):
+        self.assertFalse(run_design({"cluster": {"platform": "vr-nvl144", "racks": 56}, "backend": {"planes": 8},
+                                     "growth": {"unit": "rows", "initial": 1}})["ok"])
+
     def test_su_bom_and_core(self):
         g = self.plan(initial_sus=2)["growth"]
         parts = {i["part"]: i["qty"] for i in g["su_bom"]}

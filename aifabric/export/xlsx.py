@@ -94,12 +94,14 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
                 [[i["section"], i["part"], i["description"], i["qty"], i["spares"], i["total"]] for i in g["common_bom"]])
         _sheet(wb, "Core & common BOM", hdr, rows, w)
         ph = g["phases"]
-        _sheet(wb, "Phase plan", ["Phase", "SUs added", "SUs total", "Racks total", "GPUs total", "Switches added",
+        _sheet(wb, "Phase plan", ["Phase", "SUs added", "Racks added", "Nodes added", "SUs total", "Racks total",
+                                  "Nodes total", "GPUs total", "Switches added",
                                   "Optics added", "Cables added", "Switches added by model", "Note"],
-               [[p["name"], p["sus_added"], p["sus_cum"], p["racks_cum"], p["gpus_cum"], p["switch_count_added"],
+               [[p["name"], p["sus_added"], p["racks_added"], p["nodes_added"], p["sus_cum"], p["racks_cum"],
+                 p["nodes_cum"], p["gpus_cum"], p["switch_count_added"],
                  p["optics_added"], p["cables_added"],
                  ", ".join("%s x%d" % kv for kv in p["switches_added"].items()), p["note"]] for p in ph],
-               [22, 10, 10, 11, 11, 14, 13, 13, 60, 30])
+               [22, 10, 11, 11, 10, 11, 11, 11, 14, 13, 13, 60, 40])
         parts = [c["part"] for c in d["bom"]["consolidated"]]
         desc = {c["part"]: (c["section"], c["description"]) for c in d["bom"]["consolidated"]}
         by = [{it["part"]: it["total"] for it in p["items"]} for p in ph]

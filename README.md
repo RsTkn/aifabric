@@ -265,11 +265,16 @@ The cluster size is the **target**. Phases say how you get there:
 
 ```yaml
 growth:
-  phases:                         # each phase in SUs or racks; anything left becomes "Remaining build-out"
+  phases:                         # each phase in SUs, racks or nodes; anything left becomes "Remaining build-out"
     - {name: Day-1, sus: 1}
     - {name: Expansion 1, racks: 14}
-  # or: initial_sus: 1, step_sus: 1
+    - {name: Expansion 2, nodes: 36}
+  # or: unit: racks, initial: 10, step: 4   (unit = sus | racks | nodes; web UI: Growth > Grow by)
 ```
+
+Racks and nodes do not have to fill an SU. The phase that starts an SU buys all of that SU's back-end
+leaves (so later phases only plug in), while NIC optics, compute-side cables and per-rack OOB items follow the
+racks and nodes actually deployed. The phase plan shows SUs, racks and nodes added and the running totals.
 
 Policy: spines and super-spines are sized for the target and deployed on day 1, so adding an SU never re-cables
 existing leaves. Each BOM line is tagged with a **scope**:

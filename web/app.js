@@ -107,10 +107,26 @@ function showSwitch() {
   const model = m || (p && p.default_backend && p.default_backend.leaf) || "SSE-T8164";
   const s = CAT.switches.find((x) => x.model === model);
   $("#swinfo").textContent = s ? `${s.model}: ${s.optics || s.description}` : "";
+  showGrowth();
+}
+
+// growth: label the day-1 / expansion inputs in the chosen unit
+function showGrowth() {
+  const p = CAT.platforms.find((x) => x.key === $("#platform").value);
+  const node = (p && p.node_term) || "node";
+  const nodes = node.endsWith("s") ? node : node + "s";
+  $("#grownodes").textContent = nodes[0].toUpperCase() + nodes.slice(1);
+  const u = $("#growunit").value;
+  const word = { sus: "SUs", racks: "racks", nodes }[u];
+  $("#growinit").textContent = `Day-1 ${word}`;
+  $("#growstep").textContent = `${word[0].toUpperCase() + word.slice(1)} per expansion`;
+  $("#growhint").textContent = "Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU." +
+    (u === "sus" ? "" : ` Growing by ${word}: the phase that starts an SU buys that SU's leaves; NIC optics, cables and per-rack items follow the ${word} deployed.`);
 }
 
 function schedule(e) {
   if (e && e.target && e.target.id === "platform") showPlatform();
+  if (e && e.target && e.target.id === "growunit") showGrowth();
   if (e && e.target && e.target.name === "backend.leaf") showSwitch();
   clearTimeout(timer);
   timer = setTimeout(run, 250);
@@ -275,13 +291,15 @@ function render(d) {
     (d.bom.unpriced_lines ? `<p class="hint">${d.bom.unpriced_lines} line(s) unpriced — the CLI takes a price list with --prices.</p>` : "");
   if (d.growth) {
     const g = d.growth, geo = g.su;
+    const term = (CAT.platforms.find((x) => x.key === $("#platform").value) || {}).node_term || "node";
+    const Nodes = term === "node" ? "Nodes" : term.split(" ").pop()[0].toUpperCase() + term.split(" ").pop().slice(1) + "s";
     const blk = (items) => table(["Section", "Part", "Qty", "Spares", "Total"],
       items.map((i) => [i.section, i.part, i.qty, i.spares, i.total]), [2, 3, 4]);
     panes["Growth"] = `<p class="hint">SU = ${geo.su_nodes} nodes = ${geo.su_racks} racks = ${geo.su_gpus} GPUs; ${geo.num_su} SU(s) in the target. ${esc(g.policy)}</p>` +
-      table(["Phase", "SUs added", "Racks total", "GPUs total", "Switches added", "Optics added", "Cables added"],
-        g.phases.map((p) => [p.name + (p.note ? ` (${p.note})` : ""), p.sus_added, p.racks_cum, p.gpus_cum,
+      table(["Phase", "SUs added", "Racks added", `${Nodes} added`, "SUs total", "Racks total", `${Nodes} total`, "GPUs total", "Switches added", "Optics added", "Cables added"],
+        g.phases.map((p) => [p.name + (p.note ? ` (${p.note})` : ""), p.sus_added, p.racks_added, p.nodes_added, p.sus_cum, p.racks_cum, p.nodes_cum, p.gpus_cum,
           `${p.switch_count_added} — ${Object.entries(p.switches_added).map(([k, v]) => `${k} x${v}`).join(", ")}`,
-          p.optics_added, p.cables_added]), [1, 2, 3, 5, 6]) +
+          p.optics_added, p.cables_added]), [1, 2, 3, 4, 5, 6, 7, 9, 10]) +
       "<h3>One scalable unit</h3>" + blk(g.su_bom) +
       "<h3>Core (day 1)</h3>" + blk(g.core_bom) +
       "<h3>Common (day 1)</h3>" + blk(g.common_bom);

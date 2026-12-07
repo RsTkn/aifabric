@@ -74,8 +74,8 @@ DEFAULTS: Dict[str, Any] = {
     "sonic_license_term": "3-yr",
     # layout: hall model for rack positions and cable lengths (see aifabric/layout.py DEFAULTS)
     "layout": {},
-    # growth: phases [{name, sus|racks}] or initial_sus + step_sus; default = one full-build phase
-    "growth": {"phases": None, "initial_sus": None, "step_sus": None},
+    # growth: phases [{name, sus|racks|nodes}] or unit (sus|racks|nodes) + initial + step; default = one full build
+    "growth": {"phases": None, "unit": "sus", "initial": None, "step": None, "initial_sus": None, "step_sus": None},
 }
 
 

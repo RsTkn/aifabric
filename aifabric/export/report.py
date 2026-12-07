@@ -149,9 +149,10 @@ def to_markdown(d: Dict[str, Any]) -> str:
         L.append("\n## 6b. Growth plan\n")
         L.append("Scalable unit: %d nodes = %g racks = %d GPUs; %d SU(s) in the target design. %s\n" % (
             geo["su_nodes"], geo["su_racks"], geo["su_gpus"], geo["num_su"], g["policy"]))
-        L.append(_table(["Phase", "SUs added", "Racks total", "GPUs total", "Switches added", "Optics added",
-                         "Cables added"],
-                        [[p["name"], p["sus_added"], p["racks_cum"], p["gpus_cum"],
+        L.append(_table(["Phase", "SUs added", "Racks added", "Nodes added", "Racks total", "Nodes total",
+                         "GPUs total", "Switches added", "Optics added", "Cables added"],
+                        [[p["name"] + (" (%s)" % p["note"] if p["note"] else ""), p["sus_added"], p["racks_added"],
+                          p["nodes_added"], p["racks_cum"], p["nodes_cum"], p["gpus_cum"],
                           "%d (%s)" % (p["switch_count_added"], ", ".join("%s x%d" % kv for kv in p["switches_added"].items())),
                           p["optics_added"], p["cables_added"]] for p in g["phases"]]))
         L.append("\n### BOM for one scalable unit\n")

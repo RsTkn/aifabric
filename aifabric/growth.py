@@ -11,11 +11,17 @@ Policy
 
 Input (all optional)
   growth:
-    phases:                    # explicit phases, each in SUs or racks
+    phases:                    # explicit phases, each in SUs, racks or nodes
       - {name: Day-1, sus: 2}
       - {name: Expansion 1, racks: 14}
-    initial_sus: 2             # or: day-1 SUs ...
-    step_sus: 1                # ... then expansions of this many SUs until the target is reached
+      - {name: Expansion 2, nodes: 36}
+    unit: racks                # or: grow in sus | racks | nodes ...
+    initial: 10                # ... day-1 amount in that unit ...
+    step: 4                    # ... then expansions of this size until the target is reached
+    (initial_sus / step_sus still work and mean unit: sus)
+
+  Racks and nodes need not fill an SU: the phase that starts an SU buys that SU's leaves, while NIC
+  optics, compute-side cables and per-rack items follow the nodes and racks actually deployed.
 """
 from __future__ import annotations
 
@@ -46,47 +52,63 @@ def su_geometry(cl: Dict[str, Any], nets: Dict[str, Any]) -> Dict[str, Any]:
         if pl["tiers"] > 1 and pl.get("num_su", 1) > 1:
             su_nodes, num_su = pl["su_nodes"], pl["num_su"]
     return {"su_nodes": su_nodes, "num_su": num_su, "su_racks": su_nodes / float(npr),
-            "su_gpus": su_nodes * cl["gpus_per_node"]}
+            "su_gpus": su_nodes * cl["gpus_per_node"], "nodes": nodes, "nodes_per_rack": npr}
+
+
+UNITS = ("sus", "racks", "nodes")
+
+
+def _to_nodes(unit: str, n: float, geo: Dict[str, Any]) -> int:
+    if unit == "sus":
+        return int(n) * geo["su_nodes"]
+    if unit == "racks":
+        return int(math.ceil(float(n) * geo["nodes_per_rack"] - 1e-9))
+    return int(n)
 
 
 def resolve_phases(gcfg: Dict[str, Any], geo: Dict[str, Any]) -> List[Dict[str, Any]]:
-    num_su = geo["num_su"]
+    """Phases as node counts. A phase can be given in SUs, racks or nodes; racks and nodes need not
+    fill an SU (the leaves of an SU are bought by the phase that starts it)."""
+    total = geo["nodes"]
+    unit = gcfg.get("unit") or "sus"
+    if unit not in UNITS:
+        raise DesignError("growth unit must be one of %s" % ", ".join(UNITS))
+    initial, step = gcfg.get("initial"), gcfg.get("step")
+    if initial is None and gcfg.get("initial_sus"):          # older keys, always in SUs
+        unit, initial, step = "sus", gcfg["initial_sus"], gcfg.get("step_sus")
     phases: List[Dict[str, Any]] = []
     if gcfg.get("phases"):
         for i, ph in enumerate(gcfg["phases"]):
             name = ph.get("name") or ("Day-1" if i == 0 else "Expansion %d" % i)
-            if ph.get("sus"):
-                n = int(ph["sus"])
-            elif ph.get("racks"):
-                n = int(math.ceil(float(ph["racks"]) / geo["su_racks"] - 1e-9))
-            else:
-                raise DesignError("growth phase '%s' needs sus or racks" % name)
-            phases.append({"name": name, "sus": n})
-    elif gcfg.get("initial_sus"):
-        phases.append({"name": "Day-1", "sus": int(gcfg["initial_sus"])})
-        step = int(gcfg.get("step_sus") or 0)
+            u = next((k for k in UNITS if ph.get(k)), None)
+            if not u:
+                raise DesignError("growth phase '%s' needs sus, racks or nodes" % name)
+            phases.append({"name": name, "nodes": _to_nodes(u, ph[u], geo)})
+    elif initial:
+        phases.append({"name": "Day-1", "nodes": _to_nodes(unit, initial, geo)})
+        stepn = _to_nodes(unit, step, geo) if step else 0
         k = 1
-        while step and sum(p["sus"] for p in phases) < num_su:
-            phases.append({"name": "Expansion %d" % k, "sus": step})
+        while stepn and sum(p["nodes"] for p in phases) < total:
+            phases.append({"name": "Expansion %d" % k, "nodes": stepn})
             k += 1
     else:
-        phases.append({"name": "Full build", "sus": num_su})
-    used = sum(p["sus"] for p in phases)
-    if used > num_su:
+        phases.append({"name": "Full build", "nodes": total})
+    if any(p["nodes"] < 1 for p in phases):
+        raise DesignError("every growth phase must add at least one node")
+    used = sum(p["nodes"] for p in phases)
+    if used > total:
         # clip the last phase(s) to the target instead of failing on a step that overshoots
-        over = used - num_su
+        over = used - total
         for p in reversed(phases):
-            cut = min(over, p["sus"])
-            p["sus"] -= cut
+            cut = min(over, p["nodes"])
+            p["nodes"] -= cut
             over -= cut
             if not over:
                 break
-        phases = [p for p in phases if p["sus"] > 0]
-        phases[-1]["note"] = "trimmed to the %d-SU target" % num_su
-    elif used < num_su:
-        phases.append({"name": "Remaining build-out", "sus": num_su - used})
-    if any(p["sus"] < 1 for p in phases):
-        raise DesignError("every growth phase must add at least one SU")
+        phases = [p for p in phases if p["nodes"] > 0]
+        phases[-1]["note"] = "trimmed to the target"
+    elif used < total:
+        phases.append({"name": "Remaining build-out", "nodes": total - used})
     return phases
 
 
@@ -111,15 +133,20 @@ def build_growth(cfg: Dict[str, Any], cl: Dict[str, Any], nets: Dict[str, Any], 
     nodes, racks, npr = cl["nodes"], cl["racks"], cl["nodes_per_rack"]
     sp = cfg["spares"]
 
-    cum_sus = 0
+    n_cum, prev_sus, prev_r = 0, 0, 0
     prev = {"sus": 0.0, "nodes": 0.0, "racks": 0.0}
     out_phases = []
     for i, ph in enumerate(phases):
-        cum_sus += ph["sus"]
-        n_cum = min(cum_sus * geo["su_nodes"], nodes)
+        n_cum = min(n_cum + ph["nodes"], nodes)
+        cum_sus = min(ceil_div(n_cum, geo["su_nodes"]), geo["num_su"])       # SUs started so far
         r_cum = min(ceil_div(n_cum, npr), racks)
         frac = {"sus": cum_sus / float(geo["num_su"]), "nodes": n_cum / float(nodes),
                 "racks": r_cum / float(racks)}
+        notes = [ph["note"]] if ph.get("note") else []
+        part = n_cum - (cum_sus - 1) * geo["su_nodes"]
+        if geo["num_su"] > 1 and n_cum < nodes and part < geo["su_nodes"]:
+            notes.append("SU %d partly filled (%d of %d nodes); its leaves are in place" % (
+                cum_sus, part, geo["su_nodes"]))
         add_lines = []
         for ln in bom["lines"]:
             d, unit = ln.get("driver", "common"), ln.get("unit", 1)
@@ -136,12 +163,13 @@ def build_growth(cfg: Dict[str, Any], cl: Dict[str, Any], nets: Dict[str, Any], 
             if it["section"] == "Switches":
                 sw[it["part"]] = sw.get(it["part"], 0) + it["qty"]
         out_phases.append({
-            "name": ph["name"], "note": ph.get("note", ""), "sus_added": ph["sus"], "sus_cum": cum_sus,
-            "nodes_cum": n_cum, "racks_cum": r_cum, "gpus_cum": n_cum * cl["gpus_per_node"],
+            "name": ph["name"], "note": "; ".join(notes), "sus_added": cum_sus - prev_sus, "sus_cum": cum_sus,
+            "nodes_added": ph["nodes"], "racks_added": r_cum - prev_r, "nodes_cum": n_cum, "racks_cum": r_cum, "gpus_cum": n_cum * cl["gpus_per_node"],
             "switches_added": sw, "switch_count_added": sum(sw.values()),
             "optics_added": sum(it["total"] for it in items if it["section"] == "Optics"),
             "cables_added": sum(it["total"] for it in items if it["section"] == "Cables"),
             "items": items})
+        prev_sus, prev_r = cum_sus, r_cum
 
     # one full SU (a block that repeats), and the core / common block
     one = {"sus": 1.0 / geo["num_su"], "nodes": min(geo["su_nodes"], nodes) / float(nodes),

@@ -185,7 +185,8 @@ def main(argv=None) -> int:
     g = d["growth"]
     print("SU: %d nodes = %g racks = %d GPUs, %d SU(s); phases: %s" % (
         g["su"]["su_nodes"], g["su"]["su_racks"], g["su"]["su_gpus"], g["su"]["num_su"],
-        ", ".join("%s +%d SU" % (p["name"], p["sus_added"]) for p in g["phases"])))
+        ", ".join("%s +%d rack(s)/+%d node(s) [%d SU]" % (p["name"], p["racks_added"], p["nodes_added"], p["sus_cum"])
+                  for p in g["phases"])))
     for c in d["checks"]:
         if not c["ok"]:
             print("FAIL: %s — %s" % (c["check"], c["detail"]))
