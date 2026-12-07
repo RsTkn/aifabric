@@ -525,6 +525,10 @@ class Growth(unittest.TestCase):
         svgs = all_svgs(self.plan(unit="racks", initial=10, step=14, view="2 only"))
         self.assertTrue(all("Phase view — Expansion 1 only: adds 14 rack(s)" in v for v in svgs.values()))
         self.assertIn("later phase", svgs["backend"])
+        self.assertIn("installed on Day-1", svgs["backend"])
+        self.assertEqual(self.plan(unit="racks", initial=10, step=14, view="5 only")["summary"]["switches_by_model"]
+                         .get("SSE-T8264S", 0) % 32, 0)                     # leaves only: whole SUs of 32
+        self.assertNotIn("installed on Day-1", all_svgs(self.plan(unit="racks", initial=10, step=14, view=1))["backend"])
 
     def test_grow_by_gpus_and_day1_too_big(self):
         d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, growth={"unit": "gpus", "initial": 512})

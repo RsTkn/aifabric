@@ -140,9 +140,11 @@ def backend_svg(d: Dict[str, Any]) -> str:
         band_h = 104 if pl["tiers"] == 3 else 78
         gap = 12
         bw = (Wd - 40 - gap * (P - 1)) / float(P)
+        done = _spines_done(d)                     # later single-phase view: spines already built on Day-1
         for p in range(P):
             x = 20 + p * (bw + gap)
             band_x.append((x, bw))
+            band_start = len(out)
             out.append(_r(x, y_band, bw, band_h, pc[p], pc[p], 1.5, 8, op=0.07))
             out.append(_t(x + 10, y_band + 18, "Plane %d" % (p + 1), 13, pc[p], weight="700"))
             yy = y_band + 28
@@ -155,6 +157,10 @@ def backend_svg(d: Dict[str, Any]) -> str:
             sp_lbl = "%d spines" % pl["spines"] if pl["tiers"] == 2 else "%d pods x %d spines" % (
                 pl["pods"], pl["spines"] // max(pl["pods"], 1))
             out.append(_t(x + bw / 2, yy, "%s · %s" % (sp_lbl, pl["spine_model"]), 10, INK, "middle"))
+            if done:
+                out.insert(band_start, '<g opacity="0.3">')
+                out.append("</g>")
+                out.append(_t(x + bw - 10, y_band + 18, "installed on Day-1", 10, MUTED, "end", "700"))
     else:
         out.append(_t(20, y_band + 14, "Single-switch plane: every plane is one %s, no spine tier." % pl["leaf_model"],
                       12, MUTED))
@@ -514,6 +520,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         span = sum(i["w"] for i in items) + gap * (len(items) - 1)      # the leaf layer below, from x = 20
         x0 = max(140.0, 20 + (span - row_w) / 2.0)                       # centred over the leaves, clear of the label
         sp_x = []
+        done = _spines_done(d)
+        if done:
+            out.append('<g opacity="0.3">')
         out.append(_t(20, y_sp + 18, "Spine", 13, weight="600"))
         out.append(_t(20, y_sp + 33, "x%d %s" % (ns, n["spine_model"]), 10, MUTED))
         for k, si in enumerate(shown):
@@ -526,6 +535,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             sp_x.append(x + sw / 2)
         if n.get("superspines"):
             out.append(_t(Wd - 20, y_sp - 8, "+ %d super-spines (3-tier)" % n["superspines"], 10, MUTED, "end"))
+        if done:
+            out.append("</g>")
+            out.append(_t(20, y_sp + 48, "installed on Day-1", 10, MUTED, weight="700"))
     else:
         sp_x = []
         out.append(_t(20, y_sp + 18, "Collapsed leaf pair — no spine tier; uplinks go straight to the DC core.", 12, MUTED))
@@ -838,6 +850,12 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
         y + 34, MUTED, lo["hall_m"][0], lo["hall_m"][1], more))
     out.append("</svg>")
     return "".join(out)
+
+
+def _spines_done(d: Dict[str, Any]) -> bool:
+    """A single later phase adds no spines (they are sized for the target and installed on Day-1)."""
+    v = d.get("view")
+    return bool(v and v.get("mode") == "only" and v["phase"] > 1)
 
 
 def view_note(d: Dict[str, Any]) -> str:
