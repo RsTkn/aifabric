@@ -111,13 +111,15 @@ function showSwitch() {
 }
 
 // growth: label the day-1 / expansion inputs in the chosen unit
+// growth: "GPU nodes" is for HGX / OAM server designs; rack-scale platforms (NVL72/NVL144/Helios) grow by SU or rack
 function showGrowth() {
   const p = CAT.platforms.find((x) => x.key === $("#platform").value);
-  const node = (p && p.node_term) || "node";
-  const nodes = node.endsWith("s") ? node : node + "s";
-  $("#grownodes").textContent = nodes[0].toUpperCase() + nodes.slice(1);
-  const u = $("#growunit").value;
-  const word = { sus: "SUs", racks: "racks", nodes }[u];
+  const rackScale = !!(p && p.node_term);
+  const sel = $("#growunit"), opt = $("#grownodes");
+  opt.hidden = opt.disabled = rackScale;
+  if (rackScale && sel.value === "nodes") { sel.value = "racks"; schedule(); }
+  const u = sel.value;
+  const word = { sus: "SUs", racks: "racks", nodes: "GPU nodes" }[u];
   $("#growinit").textContent = `Day-1 ${word}`;
   $("#growstep").textContent = `${word[0].toUpperCase() + word.slice(1)} per expansion`;
   $("#growhint").textContent = "Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU." +
@@ -292,7 +294,7 @@ function render(d) {
   if (d.growth) {
     const g = d.growth, geo = g.su;
     const term = (CAT.platforms.find((x) => x.key === $("#platform").value) || {}).node_term || "node";
-    const Nodes = term === "node" ? "Nodes" : term.split(" ").pop()[0].toUpperCase() + term.split(" ").pop().slice(1) + "s";
+    const Nodes = term === "node" ? "GPU nodes" : term.split(" ").pop()[0].toUpperCase() + term.split(" ").pop().slice(1) + "s";
     const blk = (items) => table(["Section", "Part", "Qty", "Spares", "Total"],
       items.map((i) => [i.section, i.part, i.qty, i.spares, i.total]), [2, 3, 4]);
     panes["Growth"] = `<p class="hint">SU = ${geo.su_nodes} nodes = ${geo.su_racks} racks = ${geo.su_gpus} GPUs; ${geo.num_su} SU(s) in the target. ${esc(g.policy)}</p>` +
