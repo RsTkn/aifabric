@@ -503,6 +503,17 @@ class Growth(unittest.TestCase):
         self.assertTrue(all("Phase view — Day-1: 10 of 56 racks" in v for v in svgs.values()))
         self.assertIn("later phase", svgs["backend"])
 
+    def test_grow_by_gpus_and_day1_too_big(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, growth={"unit": "gpus", "initial": 512})
+        self.assertEqual([p["gpus_cum"] for p in d["growth"]["phases"]], [512, 1024])
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, growth={"unit": "gpus", "initial": 500})
+        self.assertEqual(d["growth"]["phases"][0]["nodes_added"], 63)              # whole 8-GPU nodes
+        bad = run_design({"cluster": {"platform": "hgx-h100", "gpus": 1024},
+                          "growth": {"unit": "nodes", "initial": 512}})
+        self.assertFalse(bad["ok"])
+        self.assertIn("Day-1 is 512 GPU node(s) but the whole cluster is 2 SU(s) = 32 racks = 128 GPU nodes = 1,024 GPUs",
+                      bad["error"])
+
     def test_su_bom_and_core(self):
         g = self.plan(initial_sus=2)["growth"]
         parts = {i["part"]: i["qty"] for i in g["su_bom"]}

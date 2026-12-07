@@ -115,12 +115,12 @@ function showSwitch() {
 function showGrowth() {
   const p = CAT.platforms.find((x) => x.key === $("#platform").value);
   const rackScale = !!(p && p.node_term);
-  const sel = $("#growunit"), nodes = $("#grownodes"), racks = $("#growracks");
-  nodes.hidden = nodes.disabled = rackScale;
+  const sel = $("#growunit"), nodes = $("#grownodes"), gpus = $("#growgpus"), racks = $("#growracks");
+  nodes.hidden = nodes.disabled = gpus.hidden = gpus.disabled = rackScale;
   racks.hidden = racks.disabled = !rackScale;
   if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) { sel.value = rackScale ? "racks" : "nodes"; schedule(); }
   const u = sel.value;
-  const word = { sus: "SUs", racks: "racks", nodes: "GPU nodes" }[u];
+  const word = { sus: "SUs", racks: "racks", nodes: "GPU nodes", gpus: "GPUs" }[u];
   $("#growinit").textContent = `Day-1 ${word}`;
   $("#growstep").textContent = `${word[0].toUpperCase() + word.slice(1)} per expansion`;
   $("#growhint").textContent = "Spines are sized for the full cluster and deployed on day 1; leaves, optics and patching are added per SU." +
@@ -207,6 +207,11 @@ function fillViews(d) {
   sel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
   sel.value = want;
   sel.disabled = opts.length < 2;
+  if (d.growth) {                                   // what the Day-1 / expansion amounts are measured against
+    const g = d.growth.su, c = d.cluster, rs = !!(d.platform && d.platform.node_term);
+    $("#growtarget").textContent = `Whole cluster: ${fmt(g.num_su)} SU(s) · ${fmt(c.racks)} racks · ` +
+      (rs ? "" : `${fmt(c.nodes)} GPU nodes · `) + `${fmt(c.gpus)} GPUs (1 SU = ${fmt(g.su_racks)} racks${rs ? "" : ` = ${fmt(g.su_nodes)} GPU nodes`}).`;
+  }
 }
 
 function render(d) {

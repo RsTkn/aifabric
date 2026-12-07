@@ -15,7 +15,7 @@ Input (all optional)
       - {name: Day-1, sus: 2}
       - {name: Expansion 1, racks: 14}
       - {name: Expansion 2, nodes: 36}
-    unit: racks                # or: grow in sus | racks | nodes ...
+    unit: racks                # or: grow in sus | racks | nodes | gpus ...
     initial: 10                # ... day-1 amount in that unit ...
     step: 4                    # ... then expansions of this size until the target is reached
     (initial_sus / step_sus still work and mean unit: sus)
@@ -52,10 +52,12 @@ def su_geometry(cl: Dict[str, Any], nets: Dict[str, Any]) -> Dict[str, Any]:
         if pl["tiers"] > 1 and pl.get("num_su", 1) > 1:
             su_nodes, num_su = pl["su_nodes"], pl["num_su"]
     return {"su_nodes": su_nodes, "num_su": num_su, "su_racks": su_nodes / float(npr),
-            "su_gpus": su_nodes * cl["gpus_per_node"], "nodes": nodes, "nodes_per_rack": npr}
+            "su_gpus": su_nodes * cl["gpus_per_node"], "nodes": nodes, "nodes_per_rack": npr,
+            "gpus_per_node": cl["gpus_per_node"]}
 
 
-UNITS = ("sus", "racks", "nodes")
+UNITS = ("sus", "racks", "nodes", "gpus")
+UNIT_WORD = {"sus": "SU(s)", "racks": "rack(s)", "nodes": "GPU node(s)", "gpus": "GPUs"}
 
 
 def _to_nodes(unit: str, n: float, geo: Dict[str, Any]) -> int:
@@ -63,6 +65,8 @@ def _to_nodes(unit: str, n: float, geo: Dict[str, Any]) -> int:
         return int(n) * geo["su_nodes"]
     if unit == "racks":
         return int(math.ceil(float(n) * geo["nodes_per_rack"] - 1e-9))
+    if unit == "gpus":                                       # whole nodes: 500 GPUs on 8-GPU nodes -> 63 nodes
+        return int(math.ceil(float(n) / geo["gpus_per_node"] - 1e-9))
     return int(n)
 
 
@@ -82,7 +86,7 @@ def resolve_phases(gcfg: Dict[str, Any], geo: Dict[str, Any]) -> List[Dict[str, 
             name = ph.get("name") or ("Day-1" if i == 0 else "Expansion %d" % i)
             u = next((k for k in UNITS if ph.get(k)), None)
             if not u:
-                raise DesignError("growth phase '%s' needs sus, racks or nodes" % name)
+                raise DesignError("growth phase '%s' needs sus, racks, nodes or gpus" % name)
             phases.append({"name": name, "nodes": _to_nodes(u, ph[u], geo)})
     elif initial:
         phases.append({"name": "Day-1", "nodes": _to_nodes(unit, initial, geo)})
@@ -95,6 +99,13 @@ def resolve_phases(gcfg: Dict[str, Any], geo: Dict[str, Any]) -> List[Dict[str, 
         phases.append({"name": "Full build", "nodes": total})
     if any(p["nodes"] < 1 for p in phases):
         raise DesignError("every growth phase must add at least one node")
+    if phases[0]["nodes"] > total and not gcfg.get("phases"):
+        npr = geo["nodes_per_rack"]
+        raise DesignError("Day-1 is %s %s but the whole cluster is %s SU(s) = %s racks = %s GPU nodes = %s GPUs; "
+                          "enter a smaller Day-1 amount (or check the Grow by unit)" % (
+                              format(int(initial), ","), UNIT_WORD[unit], format(geo["num_su"], ","),
+                              format(int(math.ceil(total / float(npr))), ","), format(total, ","),
+                              format(total * geo["gpus_per_node"], ",")))
     used = sum(p["nodes"] for p in phases)
     if used > total:
         # clip the last phase(s) to the target instead of failing on a step that overshoots
