@@ -140,6 +140,9 @@ def plane_capacity(leaf: Switch, spine: Switch, superspine: Switch, speed: int, 
     return {"t1": eff_ports(leaf, speed), "t2": t2, "t3": t3}
 
 
+LEAF_FULL = 0.95          # SU share of leaf downlinks at which the leaf keeps its whole uplink group
+
+
 def su_nodes_for(dmax: int, npr: int, su_cfg: Dict[str, Any]) -> int:
     """Scalable-unit size in nodes: leaf downlinks, rounded down to whole racks when aligned."""
     rps = su_cfg.get("racks_per_su")
@@ -148,6 +151,9 @@ def su_nodes_for(dmax: int, npr: int, su_cfg: Dict[str, Any]) -> int:
         if n > dmax:
             raise DesignError("SU of %d racks = %d nodes exceeds %d leaf downlinks" % (int(rps), n, dmax))
         return n
+    auto = int(su_cfg.get("auto_racks") or 0)       # platform default (e.g. 3-rack SU for 72-GPU racks), if it fits
+    if auto and 0 < auto * npr <= dmax:
+        return auto * npr
     if su_cfg.get("align", "rack") == "rack" and 0 < npr <= dmax:
         return (dmax // npr) * npr
     return dmax
@@ -193,6 +199,7 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
     dmax, f, u, up_speed = lp["down_links_max"], lp["split"], lp["up_links"], lp["up_speed"]
 
     # ---- leaf layout -----------------------------------------------------------
+    leaf_full = False         # SU sized to fill the leaf: keep the whole uplink group (room to scale, spine radix)
     if rail_optimized:
         if nodes < dmax:
             # small plane: still one leaf per rail (rails are not converged), leaves only partly filled
@@ -205,6 +212,10 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
         else:
             rpl = 1
             su_nodes = su_nodes_for(dmax, nodes_per_rack, su_cfg or {})
+            auto_n = int((su_cfg or {}).get("auto_racks") or 0) * nodes_per_rack
+            # SU fills the leaf (>= 95% of downlinks, e.g. 126/128): keep the whole uplink group for scale.
+            # A leaf with a rack-sized gap left (e.g. 3-rack SU on 54 of 64 ports) stays 1:1.
+            leaf_full = su_nodes != auto_n and su_nodes >= LEAF_FULL * dmax
             num_su = ceil_div(nodes, su_nodes)
             leaves = num_su * rails
             per_leaf = []
@@ -237,18 +248,31 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
                             a_ports=E, b_ports=sum(leaf_down_used), multiplier=planes,
                             a_total=nic_ports_total))
 
-    # 2 tiers: the spine count is set by the full uplink group (as before, so reference builds keep their spines),
-    # then each leaf gets only the uplinks its attached load needs (busiest leaf, at the requested
-    # oversubscription), rounded up to a multiple of the spine count so it stripes evenly. A part-filled leaf
-    # (small plane, SU that does not fill the leaf) no longer carries unused uplinks and optics.
-    S = stripe_spines(total_up, u, spine_eff) if leaves <= spine_eff else None
-    if S:
-        u_need = max(1, int(math.ceil(max(per_leaf) * speed / (oversub * up_speed) - 1e-9)))
-        u_c = min(u, ceil_div(u_need, S) * S)
-        if u_c < u:
-            notes.append(f"Leaf uplinks sized to the attached load: {u_c} of {u} x {up_speed}G per leaf "
-                         f"({max(per_leaf)} x {speed}G down), {u_c // S} to each of {S} spines.")
-            u, total_up = u_c, leaves * u_c
+    # 2 tiers: a part-filled leaf (small plane, or the 3-rack SU default for 72-GPU racks below 96 racks) gets exactly
+    # the uplink bandwidth of its attached downlinks (busiest leaf, at the requested oversubscription), 1:1. A leaf
+    # whose SU fills it (large builds) keeps the whole uplink group, e.g. 126 x 400G down -> 64 x 800G up to 64 spines
+    # (Supermicro Helios reference), leaving room to scale. The spine count must divide the uplinks so every leaf
+    # stripes evenly over every spine: take the fewest spines that divide the uplink count exactly; only if none
+    # fits, round the uplinks up to a multiple of the fewest spines that do.
+    S = None
+    if leaves <= spine_eff:
+        u_full = u
+        u_need = u if leaf_full else min(u, max(1, int(math.ceil(max(per_leaf) * speed / (oversub * up_speed) - 1e-9))))
+        best = None
+        for cand in range(max(ceil_div(leaves * u_need, spine_eff), 2 if u_need >= 2 else 1), u + 1):
+            u_c = ceil_div(u_need, cand) * cand
+            if u_c > u or leaves * u_c > cand * spine_eff:
+                continue
+            if best is None or (u_c - u_need, cand) < (best[1] - u_need, best[0]):
+                best = (cand, u_c)
+            if u_c == u_need:
+                break
+        if best:
+            S, u = best
+            total_up = leaves * u
+            if u < u_full:
+                notes.append(f"Leaf uplinks sized to the attached load: {u} of {u_full} x {up_speed}G per leaf "
+                             f"({max(per_leaf)} x {speed}G down), {u // S} to each of {S} spines.")
     achieved = max(per_leaf) * speed / float(u * up_speed) if u else 0.0
     if up_speed != lp["up_group"].speed:
         notes.append(f"Uplinks broken out to {up_speed}G ({lp['up_ports']} x {lp['up_group'].speed}G ports -> "
@@ -275,6 +299,12 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
                 "links": links, "notes": notes}
 
     # ---- 3-tier ------------------------------------------------------------------
+    # one link from each leaf to each spine of its pod: uplinks (= pod spines) sized 1:1 to the attached load,
+    # unless the SU fills the leaf (then the whole uplink group, as in 2 tiers)
+    if not leaf_full:
+        u = min(u, max(1, int(math.ceil(max(per_leaf) * speed / (oversub * up_speed) - 1e-9))))
+    total_up = leaves * u
+    achieved = max(per_leaf) * speed / float(u * up_speed)
     half = spine_eff // 2
     leaves_per_su = rails // rpl
     lp_pod = (half // leaves_per_su) * leaves_per_su if rail_optimized else half

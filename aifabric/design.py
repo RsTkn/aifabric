@@ -209,6 +209,18 @@ def shuffle_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], pla
             "leaf_conn_lanes": ls, "conns_per_leaf_port": lp // ls, "group_nodes": k}
 
 
+SU_AUTO_RACKS, SU_AUTO_BELOW = 3, 96
+
+
+def _su_cfg(cfg, cl) -> Dict[str, Any]:
+    """SU settings; with no racks_per_su set, 72-GPU racks below 96 racks default to a 3-rack SU (when it fits
+    the leaf) — 96 racks is where 3-rack SUs fill a 2-plane 2-tier fabric."""
+    su = dict(cfg.get("su") or {})
+    if not su.get("racks_per_su") and cl["nodes_per_rack"] * cl["gpus_per_node"] == 72 and cl["racks"] < SU_AUTO_BELOW:
+        su["auto_racks"] = SU_AUTO_RACKS
+    return su
+
+
 def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -> Dict[str, Any]:
     """Size one back-end option: NICs split into G plane groups, each NIC port split S ways.
     Planes = G x S. up = native|match (uplinks at native speed or broken out to endpoint speed)."""
@@ -245,7 +257,7 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
     ppc = int(nic.get("ports_per_cage", 1))
     plane = size_backend_plane(cl["nodes"], rails, speed, nic_e, cl["nodes"] * n_nics // ppc, leaf, spine, ss,
                                oversub, bool(b["rail_optimized"]), b["nic_media"], b["fabric_media"], P,
-                               up_speed, nodes_per_rack=npr, su_cfg=cfg.get("su") or {})
+                               up_speed, nodes_per_rack=npr, su_cfg=_su_cfg(cfg, cl))
     shuffle = shuffle_spec(b, cl, nic, plane, G, S)
     if shuffle and shuffle["form"] == "trunk":
         [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
@@ -267,7 +279,7 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
                               "or the layout does not suit shuffle cassettes).")
     # capacity at full build-out, counted in whole SUs
     lp = leaf_plan(leaf, speed, oversub, up_speed)
-    su_n = su_nodes_for(lp["down_links_max"], npr, cfg.get("su") or {})
+    su_n = su_nodes_for(lp["down_links_max"], npr, _su_cfg(cfg, cl))
     sg = spine_group(spine, lp["up_speed"])
     k_sp = sg.count * sg.split_factor(lp["up_speed"])
     ssg = spine_group(ss, lp["up_speed"])

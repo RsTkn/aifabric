@@ -259,19 +259,28 @@ MC-LAG pairs instead of a bigger core.
 
 One SU per plane = one leaf per rail, serving as many nodes as a leaf has downlinks at the per-plane speed.
 With `su.align: rack` (the default), the SU rounds down to whole racks. You can force a size with `su.racks_per_su`.
+With no size set, 72-GPU racks (GB200/GB300 NVL72, Vera Rubin NVL144, Helios) below 96 racks default to a
+**3-rack SU** (when 3 racks fit the leaf); from 96 racks the SU fills the leaf as in the table below. 96 racks is
+where 3-rack SUs fill a 2-plane, 2-tier fabric, so smaller clusters usually come out as 2 planes.
 
 | Platform, switch | Planes | SU | Leaf ports used | Max GPUs at 2 tiers |
 |---|---|---|---|---|
 | B300, SSE-T8164 | 2 x 400G / 4 x 200G | 16 / 32 racks (64 / 128 nodes) | 100% | 8,192 / 32,768 |
 | GB300 NVL72, SSE-T8164 | 2 x 400G / 4 x 200G | 3 / 7 racks | 84% / 98% | 6,912 / 32,256 |
 | Vera Rubin NVL144, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
-| Helios, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
+| Helios, SSE-T8264S (96+ racks) | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
 | Helios 3 NICs/GPU, SSE-T8264S | 3 / 6 / 12 | 3 / 7 / **14** racks | 84% / 98% / 98% | same as 2 / 4 / 8 |
 
 `backend.uplink_speed`: `native`, `match` (break uplinks out to the endpoint speed), a speed such as `800`, or
 `auto`, which tries native, every breakout speed in between and the endpoint speed. Among options with the same
-tiers, switches and optics, the one with fewer fibers and harnesses wins: 1.6T uplinks as 2 x 800G (one link to
-each of 64 spines) beat 4 x 400G (two links each).
+tiers, switches and optics, the one with fewer fibers and harnesses wins.
+
+Leaf uplinks on a **part-filled leaf** (a small plane, or the 3-rack SU default below 96 racks) are sized **1:1 to
+the downlinks actually used** (at `backend.oversubscription`, default 1.0), not to the whole uplink half of the
+switch: 36 x 800G down -> 18 x 1.6T up; 54 x 800G down -> 54 x 800G up. A leaf its SU fills (95% or more of its
+downlinks, e.g. 7-rack SUs with 126 of 128 x 400G used) keeps the **whole uplink group** for scale: 64 x 800G to 64 spines, as in
+the Supermicro Helios reference. The spine count is the fewest that divides the uplink count, so every leaf has
+equal links to every spine.
 
 Every run lists the **plane options** it considered: tiers, switches, optics, max GPUs at 2 tiers, and lane compatibility.
 It also prints a **switch comparison** of the best design on SSE-T8164 vs SSE-T8264S vs SSE-T8264C.
@@ -433,7 +442,9 @@ SSE-T8264S is catalogued as 3 RU, so 16 spines per rack needs 48 usable RU.
    Downlinks use breakout to reach the NIC speed, e.g. one TH5 800G port serves 2 × 400G.
 3. Rail-optimized: one scalable unit (SU) = *leaf downlinks* nodes, and each rail gets its own leaf in each SU.
    Small clusters pack several rails onto one leaf.
-4. The spine count is the smallest that divides the leaf uplinks evenly (equal links per leaf–spine pair).
+4. A part-filled leaf gets uplinks matching the downlinks in use (1:1 at the requested oversubscription); a leaf
+   its SU fills (95%+ of downlinks) keeps the whole uplink group for scale. The spine count is the smallest that divides the uplinks
+   evenly (equal links per leaf–spine pair).
    A plane that doesn't fit 2 tiers moves to 3 tiers (pods + super-spine groups).
 5. The design is validated: plane balance, port radix, bandwidth conservation, NIC optics = NIC ports, and optics lane compatibility.
 
