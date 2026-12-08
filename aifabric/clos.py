@@ -237,8 +237,19 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
                             a_ports=E, b_ports=sum(leaf_down_used), multiplier=planes,
                             a_total=nic_ports_total))
 
-    achieved = max(per_leaf) * speed / float(u * up_speed) if u else 0.0
+    # 2 tiers: the spine count is set by the full uplink group (as before, so reference builds keep their spines),
+    # then each leaf gets only the uplinks its attached load needs (busiest leaf, at the requested
+    # oversubscription), rounded up to a multiple of the spine count so it stripes evenly. A part-filled leaf
+    # (small plane, SU that does not fill the leaf) no longer carries unused uplinks and optics.
     S = stripe_spines(total_up, u, spine_eff) if leaves <= spine_eff else None
+    if S:
+        u_need = max(1, int(math.ceil(max(per_leaf) * speed / (oversub * up_speed) - 1e-9)))
+        u_c = min(u, ceil_div(u_need, S) * S)
+        if u_c < u:
+            notes.append(f"Leaf uplinks sized to the attached load: {u_c} of {u} x {up_speed}G per leaf "
+                         f"({max(per_leaf)} x {speed}G down), {u_c // S} to each of {S} spines.")
+            u, total_up = u_c, leaves * u_c
+    achieved = max(per_leaf) * speed / float(u * up_speed) if u else 0.0
     if up_speed != lp["up_group"].speed:
         notes.append(f"Uplinks broken out to {up_speed}G ({lp['up_ports']} x {lp['up_group'].speed}G ports -> "
                      f"{u} uplinks) to raise spine radix to {spine_eff}.")

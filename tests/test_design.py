@@ -120,6 +120,20 @@ class BackendSizing(unittest.TestCase):
         self.assertEqual(len(rails_on_leaf), 16)                    # 4 rails x 4 planes
         self.assertTrue(all(len(v) == 1 for v in rails_on_leaf.values()))
 
+    def test_part_filled_leaf_uplinks_match_load(self):
+        # 2 Helios racks, 2 planes: 36 x 800G down per leaf -> 18 x 1.6T up (1:1), not the whole 32-port group
+        d = design(cluster={"platform": "mi450-helios", "racks": 2}, backend={"planes": 2})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual(pl["leaf_down_links"], [36] * 4)
+        self.assertEqual((pl["up_per_leaf"], pl["up_speed"], pl["spines"], pl["links_per_leaf_spine"]),
+                         (18, 1600, 2, 9))
+        self.assertEqual(pl["achieved_oversub"], 1.0)
+        ls = [l for l in pl["links"] if l["tier"] == "leaf-spine"][0]
+        self.assertEqual(ls["a_total"], 4 * 18 * 2)                 # 4 leaves x 18 uplinks x 2 planes
+        # a full build keeps the reference spine tier (140 racks, 4 planes: 320 leaves + 256 spines)
+        full = design(cluster={"platform": "mi450-helios", "racks": 140}, backend={"planes": 4})["networks"]["backend"]
+        self.assertEqual((full["plane"]["leaves"] * 4, full["plane"]["spines"] * 4), (320, 256))
+
     def test_three_tier(self):
         d = design(cluster={"platform": "hgx-h100", "gpus": 16384})
         pl = d["networks"]["backend"]["plane"]
