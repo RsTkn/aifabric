@@ -178,8 +178,11 @@ def main(argv=None) -> int:
         return 2
     s = d["summary"]
     print("%s — %d GPUs, %d nodes, %d compute racks" % (s["platform"], s["gpus"], s["nodes"], s["compute_racks"]))
-    print("Back-end: %d plane(s), %d-tier, %.1f Tb/s" % (s["backend_planes"], s["backend_tiers"],
-                                                         s["backend_bandwidth_tbps"]))
+    if d["networks"]["backend"].get("skipped") == "single_rack":
+        print("Back-end: not needed (single rack, all GPUs in one scale-up domain)")
+    else:
+        print("Back-end: %d plane(s), %d-tier, %.1f Tb/s" % (s["backend_planes"], s["backend_tiers"],
+                                                             s["backend_bandwidth_tbps"]))
     print("Switches: %d  (%s)" % (s["switch_count"], ", ".join("%s x%d" % kv for kv in s["switches_by_model"].items())))
     print("Optics: %d   Cables: %d   Network racks: %d" % (s["optics_total"], s["cables_total"], s["network_racks"]))
     g = d["growth"]

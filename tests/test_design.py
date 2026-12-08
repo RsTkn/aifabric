@@ -120,6 +120,19 @@ class BackendSizing(unittest.TestCase):
         self.assertEqual(len(rails_on_leaf), 16)                    # 4 rails x 4 planes
         self.assertTrue(all(len(v) == 1 for v in rails_on_leaf.values()))
 
+    def test_single_rack_scale_rack_has_no_backend(self):
+        # one rack of a rack-scale system: all 72 GPUs share the scale-up domain -> no back-end leaves or spines
+        for plat in ("mi450-helios", "gb300-nvl72", "vr-nvl144"):
+            d = design(cluster={"platform": plat, "racks": 1})
+            be = d["networks"]["backend"]
+            self.assertEqual((be["enabled"], be.get("skipped")), (False, "single_rack"))
+            self.assertTrue(d["assumptions"][0].startswith("Back-end (scale-out) fabric not built"))
+            self.assertFalse(any(l.get("network") == "backend" for l in d["bom"]["lines"]))
+            self.assertTrue(all(c["ok"] for c in d["checks"]))
+        # two racks do get a back-end; 8-GPU servers in one rack still need one between servers
+        self.assertTrue(design(cluster={"platform": "mi450-helios", "racks": 2})["networks"]["backend"]["enabled"])
+        self.assertTrue(design(cluster={"platform": "hgx-h100", "gpus": 32})["networks"]["backend"]["enabled"])
+
     def test_part_filled_leaf_uplinks_match_load(self):
         # 2 Helios racks, 2 planes: 36 x 800G down per leaf -> 18 x 1.6T up (1:1), not the whole 32-port group
         d = design(cluster={"platform": "mi450-helios", "racks": 2}, backend={"planes": 2})

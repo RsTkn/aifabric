@@ -1295,7 +1295,13 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
     try:
         cl = resolve_cluster(cfg, cat)
         nets: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        nets["backend"] = design_backend(cfg, cat, cl) if cfg["backend"].get("enabled") else {"enabled": False}
+        # one rack of a rack-scale system: every GPU is in the same scale-up domain, so there is no east-west
+        # scale-out traffic and no back-end fabric to build
+        single_rack = bool(cl["platform"].get("rack_scale")) and cl["racks"] == 1
+        if cfg["backend"].get("enabled") and single_rack:
+            nets["backend"] = {"enabled": False, "skipped": "single_rack"}
+        else:
+            nets["backend"] = design_backend(cfg, cat, cl) if cfg["backend"].get("enabled") else {"enabled": False}
         nets["frontend"] = design_frontend(cfg, cat, cl, nets["backend"]) if cfg["frontend"].get("enabled") \
             else {"enabled": False}
         nets["storage"] = design_storage(cfg, cat, cl)
@@ -1410,6 +1416,12 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
         "Scale-up domain (%s) is excluded from the network BOM." % p.get("scale_up", "in-node/in-rack"),
         "Growth: " + growth["policy"] + " Per-phase spares are computed on each phase's own quantities.",
     ]
+    if nets["backend"].get("skipped") == "single_rack":
+        assumptions.insert(0, "Back-end (scale-out) fabric not built: a single %s rack keeps all %d GPUs in one "
+                              "scale-up domain (%s), so there is no east-west traffic between racks. No back-end "
+                              "leaves, spines or NIC optics; the back-end NICs stay unconnected until a second rack "
+                              "is added." % (re.sub(r"\s+rack$", "", re.sub(r"\s*\(.*?\)", "", p["name"])), cl["gpus"],
+                                             (p.get("scale_up") or "in-rack").split(" (")[0]))
     summary["phases"] = len(growth["phases"])
     summary["su_count"] = growth["su"]["num_su"]
     view = phase_view(cfg, cat, cl, growth, bom, summary)

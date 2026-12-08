@@ -271,6 +271,8 @@ function render(d) {
 
   const panes = {};
   const n = d.networks;
+  if (n.backend.skipped === "single_rack")
+    panes["Back-end"] = `<p class="hint">${esc(d.assumptions.find((a) => a.startsWith("Back-end (scale-out) fabric not built")) || "")}</p>`;
   if (n.backend.enabled) {
     const be = n.backend, pl = be.plane;
     panes["Back-end"] = table(["Parameter", "Value"], [

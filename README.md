@@ -255,6 +255,10 @@ MC-LAG pairs instead of a bigger core.
   In auto mode this is only used when every GPU still gets a NIC in every plane.
   Explicit rail-only splits are allowed but come with a warning.
 
+A single rack of a rack-scale system (NVL72, NVL144, Helios) gets **no back-end fabric**: all its GPUs share one
+scale-up domain, so there is no east-west scale-out traffic. The design notes say so, and the back-end NICs stay
+unconnected until a second rack is added.
+
 ### Scalable units (SU)
 
 One SU per plane = one leaf per rail, serving as many nodes as a leaf has downlinks at the per-plane speed.
