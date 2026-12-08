@@ -95,7 +95,7 @@ service, see `deploy/aifabric.env.example`) or `serve` flags: `AIFABRIC_SMTP_HOS
 - `deploy/aifabric.service`: systemd unit; the app listens on 127.0.0.1:8080 only, restarts on failure and
   starts at boot. It reads mail and URL settings from `/etc/aifabric.env` (copy `deploy/aifabric.env.example`).
 - `deploy/nginx-aifabric.conf`: nginx site on port 80 for the host name(s) -> 127.0.0.1:8080, passing
-  `Host`, `X-Real-IP` and `X-Forwarded-Proto`. Add a `listen 443 ssl` server once you have a certificate.
+  `Host`, `X-Real-IP` and `X-Forwarded-Proto`. For HTTPS use `deploy/nginx-aifabric-https.conf` (see HTTPS below).
 
 ```bash
 sudo cp deploy/aifabric.service /etc/systemd/system/ && sudo systemctl daemon-reload
@@ -108,6 +108,28 @@ sudo systemctl restart aifabric          # after pulling new code (user changes 
 ```
 
 Edit `User`, `WorkingDirectory` and `server_name` for your host. A friendly name is a DNS CNAME to the host.
+
+#### HTTPS
+
+`deploy/nginx-aifabric-https.conf` serves 443 and redirects port 80 to `https://aifabric.supermicro.com`.
+The host is on a private address, so the certificate comes from IT, not Let's Encrypt:
+
+```bash
+sudo mkdir -p /etc/ssl/aifabric && sudo chmod 700 /etc/ssl/aifabric
+sudo openssl req -new -newkey rsa:2048 -nodes -keyout /etc/ssl/aifabric/aifabric.key \
+  -out /etc/ssl/aifabric/aifabric.csr -subj "/CN=aifabric.supermicro.com/O=Super Micro Computer, Inc./C=US" \
+  -addext "subjectAltName=DNS:aifabric.supermicro.com,DNS:us-d-hwsonic130.supermicro.com"
+```
+
+Send the `.csr` to IT (the key never leaves the host). Save what they return as `/etc/ssl/aifabric/aifabric.crt`
+(server certificate first, then any intermediate CA certificates), then install the HTTPS site, set
+`AIFABRIC_PUBLIC_URL=https://aifabric.supermicro.com` in `/etc/aifabric.env` so emailed links use HTTPS, and
+restart. The session cookie is marked `Secure` automatically from `X-Forwarded-Proto`.
+
+```bash
+sudo cp deploy/nginx-aifabric-https.conf /etc/nginx/sites-available/aifabric
+sudo nginx -t && sudo systemctl reload nginx && sudo systemctl restart aifabric
+```
 
 Each design run writes:
 
