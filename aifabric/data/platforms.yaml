@@ -183,7 +183,11 @@ platforms:
     # serves one plane group: OSFP1 + OSFP3 -> planes 1-2, OSFP2 + OSFP4 -> planes 3-4 (4 planes) ->
     # identical scale-out shape to Vera Rubin ConnectX-9:
     #   2 planes = 2 groups x 800G, 4 = 2 x 2x400G, 8 = 2 x 4x200G  (SU 3 / 7 / 14 racks on TH6)
-    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], plane_options: [2, 4, 8], nic_groups: 2, cage_map: paired, model: "Pensando Vulcano 800G x2 (2 x 800G on one 1.6T OSFP)"}
+    # 3 Vulcano per GPU (12 per tray, 6 cages) is the other build: 3 plane groups -> 3 / 6 / 12 planes
+    # (1 x 800G, 2 x 400G, 4 x 200G per NIC port). Same paired wiring: GPU1+GPU2 share OSFP1-3, GPU3+GPU4 share
+    # OSFP4-6, and cage c serves group c % 3 (OSFP1 + OSFP4 -> group 1, OSFP2 + OSFP5 -> 2, OSFP3 + OSFP6 -> 3).
+    backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], plane_options: [2, 4, 8], nic_groups: 2, cage_map: paired, model: "Pensando Vulcano 800G x2 (2 x 800G on one 1.6T OSFP)",
+                  variants: [{count: 12, nic_groups: 3, plane_options: [3, 6, 12], model: "Pensando Vulcano 800G x3 (2 x 800G on one 1.6T OSFP)"}]}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     # Salina DPU per tray: 2 x 400G (OSFP112) north/south, dual-homed — port 1 -> leaf A, port 2 -> leaf B of a leaf pair
     frontend_nic: {count: 2, speed: 400, cage: OSFP, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (OSFP112)"}

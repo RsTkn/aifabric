@@ -380,6 +380,37 @@ class PlaneRules(unittest.TestCase):
         self.assertEqual(be["plane_mode"], "hybrid")
         self.assertTrue(d["summary"]["checks_passed"], d["checks"])
 
+    def test_helios_three_vulcano_per_gpu_three_six_twelve(self):
+        h12 = {"racks": 16, "overrides": {"backend_nic": {"count": 12}}}
+        ok = {}
+        for P in (2, 3, 4, 6, 8, 12):
+            ok[P] = run_design({"cluster": dict(platform="mi450-helios", **h12), "backend": {"planes": P}})["ok"]
+        self.assertEqual(ok, {2: False, 3: True, 4: False, 6: True, 8: False, 12: True})
+        for P in (3, 6, 12):                                 # the 2-NIC build keeps 2 / 4 / 8 only
+            self.assertFalse(run_design({"cluster": {"platform": "mi450-helios", "racks": 16},
+                                         "backend": {"planes": P}})["ok"])
+        ref = design(cluster={"platform": "mi450-helios", "racks": 140}, backend={"planes": 4})["networks"]["backend"]
+        for P, split, speed, su in ((3, 1, 800, 3), (6, 2, 400, 7), (12, 4, 200, 14)):
+            d = design(cluster=dict(platform="mi450-helios", racks=140, overrides={"backend_nic": {"count": 12}}),
+                       backend={"planes": P})
+            be = d["networks"]["backend"]
+            self.assertEqual((be["nic_groups"], be["port_split"], be["endpoint_speed"], be["su_racks"]),
+                             (3, split, speed, su))
+            self.assertEqual(be["rails_per_plane"], 4)          # still one rail per GPU position
+            self.assertEqual(be["rack_rail_plane_links"], 18)
+            self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+            if P == 6:                                          # 1.5 x the 4-plane reference (320 leaves + 256 spines)
+                self.assertEqual((be["plane"]["leaves"] * 6, be["plane"]["spines"] * 6),
+                                 (ref["plane"]["leaves"] * 6, ref["plane"]["spines"] * 6))
+                self.assertEqual(ref["plane"]["leaves"] * 4, 320)
+
+    def test_helios_three_vulcano_cage_wiring(self):
+        from aifabric.portmap import nic_slot
+        nic = {"count": 12, "ports_per_cage": 2, "cage_map": "paired"}
+        got = [(s["cage"], s["gpu"], s["group"]) for s in (nic_slot(i, nic, 4, 3) for i in range(12))]
+        self.assertEqual(got, [(0, 0, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1), (2, 0, 2), (2, 1, 2),
+                               (3, 2, 0), (3, 3, 0), (4, 2, 1), (4, 3, 1), (5, 2, 2), (5, 3, 2)])
+
     def test_one_vulcano_per_gpu_cannot_reach_eight_planes(self):
         d = run_design({"cluster": {"platform": "mi450-helios", "racks": 16,
                                     "overrides": {"backend_nic": {"count": 4}}}, "backend": {"planes": 8}})

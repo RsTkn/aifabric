@@ -214,8 +214,14 @@ MC-LAG pairs instead of a bigger core.
   | HGX B300 / GB300 NVL72 | 2 x 400G (ConnectX-8, one 800G OSFP cage) | 2, 4 | 1 / 2 planes (400G / 200G) |
   | Vera Rubin NVL144 / HGX Rubin | 2 x 800G (ConnectX-9, one 1.6T OSFP cage) | 2, 4, 8 | 1 / 2 / 4 planes (800G / 400G / 200G) |
   | Helios | 2 x Vulcano 800G (2 NICs per 1.6T OSFP cage; a GPU's 2 NICs in 2 different cages) | 2, 4, 8 | 1 / 2 / 4 planes (800G / 400G / 200G) |
+  | Helios, 3 Vulcano per GPU | 3 x Vulcano 800G (12 per tray on 6 cages; a GPU's 3 NICs in 3 different cages) | 3, 6, 12 | 1 / 2 / 4 planes (800G / 400G / 200G) |
 
-  Every multiplane platform has 2 port groups per GPU. Planes = 2 x legs per port, and a NIC port fans out
+  Helios offers both NIC builds (web UI: Cluster > **Back-end NICs / GPU**; YAML:
+  `cluster.overrides.backend_nic.count: 12`). The 3-NIC build is a `variants` entry on the platform's `backend_nic`
+  and gives 3 plane groups: cage c serves group c % 3 (OSFP1 + OSFP4 -> group 1, OSFP2 + OSFP5 -> group 2,
+  OSFP3 + OSFP6 -> group 3), and each rack still has 4 rails (one per GPU position).
+
+  Every other multiplane platform has 2 port groups per GPU. Planes = 2 x legs per port, and a NIC port fans out
   to at most 4 planes (4 planes -> 2 leaves per port, 8 planes -> 4 leaves per port). When two ports share
   a cage, the transceiver is counted once per cage (e.g. one OSFP 1.6T 2xDR4 carries both ports' legs).
 
@@ -238,6 +244,7 @@ With `su.align: rack` (the default), the SU rounds down to whole racks. You can 
 | GB300 NVL72, SSE-T8164 | 2 x 400G / 4 x 200G | 3 / 7 racks | 84% / 98% | 6,912 / 32,256 |
 | Vera Rubin NVL144, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
 | Helios, SSE-T8264S | 2 / 4 / 8 | 3 / 7 / **14** racks | 84% / 98% / 98% | 6,912 / 32,256 / 129,024 |
+| Helios 3 NICs/GPU, SSE-T8264S | 3 / 6 / 12 | 3 / 7 / **14** racks | 84% / 98% / 98% | same as 2 / 4 / 8 |
 
 `backend.uplink_speed`: `native`, `match` (break uplinks out to the endpoint speed), a speed such as `800`, or
 `auto`, which tries native, every breakout speed in between and the endpoint speed. Among options with the same

@@ -89,11 +89,41 @@ function applyPlatformDefaults(p) {
   }
 }
 
+// back-end NIC build in use: the platform's own, or a variant picked by NIC count (Helios: 3 Vulcano per GPU)
+function activeNic(p) {
+  const n = Number($("#cfg").elements["_be_nics"].value) || p.backend_nic.count;
+  return Object.assign({}, p.backend_nic, (p.backend_nic.variants || []).find((v) => v.count === n) || {});
+}
+
+// platforms with NIC variants get a NICs-per-GPU picker instead of the free NIC count
+function showNicVariants(p) {
+  const b = p.backend_nic, vars = b.variants || [], gpn = p.gpus_per_node;
+  $("#nicvarl").hidden = !vars.length;
+  $("#nicnum").hidden = !!vars.length;
+  if (!vars.length) return;
+  const opt = (v) => `<option value="${v.count}">${v.count / gpn} (${v.count} per ${p.node_term || "node"}, ${(v.plane_options || []).join("/")} planes)</option>`;
+  const sel = $("#nicvar"), inp = $("#cfg").elements["_be_nics"];
+  sel.innerHTML = [b].concat(vars).map(opt).join("");
+  sel.value = String(activeNic(p).count);
+  if (!sel.value) sel.value = String(b.count);
+  sel.onchange = () => { inp.value = sel.value === String(b.count) ? "" : sel.value; showPlatform(false); schedule(); };
+}
+
+// Planes list: the plane counts this platform (and NIC build) supports
+function fillPlanes(p) {
+  const sel = $("select[name='backend.planes']"), cur = sel.value;
+  const list = activeNic(p).plane_options || [1, 2, 3, 4, 8];
+  sel.innerHTML = `<option value="auto">auto (best)</option>` + list.map((n) => `<option>${n}</option>`).join("");
+  sel.value = list.map(String).includes(cur) ? cur : "auto";
+}
+
 function showPlatform(apply = true) {
   const p = CAT.platforms.find((x) => x.key === $("#platform").value);
   if (!p) return;
-  if (apply) applyPlatformDefaults(p);
-  const b = p.backend_nic, f = p.frontend_nic;
+  if (apply) { applyPlatformDefaults(p); $("#cfg").elements["_be_nics"].value = ""; }
+  showNicVariants(p);
+  fillPlanes(p);
+  const b = activeNic(p), f = p.frontend_nic;
   const lanes = (b.lane_options || [b.lane_gbps]).join("/");
   const planes = (b.plane_options || [1]).join("/");
   const d = p.default_backend ? ` Default back-end switch: ${p.default_backend.leaf}.` : "";

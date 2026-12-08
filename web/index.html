@@ -31,7 +31,8 @@
         <label>Quantity <input name="_size" type="number" min="1" value="1024"></label>
       </div>
       <div class="row">
-        <label>Back-end NICs / node <input name="_be_nics" type="number" min="1" placeholder="platform"></label>
+        <label id="nicnum">Back-end NICs / node <input name="_be_nics" type="number" min="1" placeholder="platform"></label>
+        <label id="nicvarl" hidden>Back-end NICs / GPU <select id="nicvar"></select></label>
         <label>Back-end speed (G) <input name="backend.speed" type="number" placeholder="platform"></label>
       </div>
       <p class="hint" id="platinfo"></p>

@@ -80,7 +80,8 @@ def network_svg(title: str, tiers: List[Dict[str, Any]], footer: List[str]) -> s
         W, h, W, h, INK, escape(title), "".join(lines), "".join(body), "".join(foot))
 
 
-PLANE_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#be123c", "#1d4ed8", "#4d7c0f", "#c2410c", "#0e7490"]
+PLANE_COLORS = ["#0f766e", "#7c3aed", "#b45309", "#be123c", "#1d4ed8", "#4d7c0f", "#c2410c", "#0e7490",
+                "#a21caf", "#475569", "#15803d", "#9f1239"]
 
 
 def _t(x, y, s, size=11, fill=INK, anchor="start", weight="400"):
@@ -156,7 +157,10 @@ def backend_svg(d: Dict[str, Any]) -> str:
             yy += 30
             sp_lbl = "%d spines" % pl["spines"] if pl["tiers"] == 2 else "%d pods x %d spines" % (
                 pl["pods"], pl["spines"] // max(pl["pods"], 1))
-            out.append(_t(x + bw / 2, yy, "%s · %s" % (sp_lbl, pl["spine_model"]), 10, INK, "middle"))
+            if bw >= 190:
+                out.append(_t(x + bw / 2, yy, "%s · %s" % (sp_lbl, pl["spine_model"]), 10, INK, "middle"))
+            else:                                  # narrow band (many planes): count only; the model is in "How to read it"
+                out.append(_t(x + bw / 2, yy, sp_lbl, 9, INK, "middle"))
             if done:
                 out.insert(band_start, '<g opacity="0.3">')
                 out.append("</g>")

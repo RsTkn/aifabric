@@ -14,6 +14,7 @@ main { display: grid; grid-template-columns: 360px 1fr; gap: 20px; padding: 20px
 form { position: sticky; top: 12px; max-height: calc(100vh - 90px); overflow: auto; padding-right: 4px; }
 fieldset { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 10px 12px 12px; }
 legend { font-weight: 600; padding: 0 4px; }
+[hidden] { display: none !important; }
 label { display: block; font-size: 12px; color: var(--muted); margin: 6px 0 0; }
 label.tog { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 13px; }
 legend label.tog { margin: 0; font-weight: 600; }

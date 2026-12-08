@@ -96,6 +96,10 @@ def deep_merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
 def resolve_cluster(cfg: Dict[str, Any], cat: Catalog) -> Dict[str, Any]:
     c = cfg["cluster"]
     p = cat.platform(c["platform"], c.get("overrides"))
+    nic = p.get("backend_nic") or {}
+    for v in nic.pop("variants", None) or []:      # e.g. Helios with 3 Vulcano per GPU: 3 plane groups
+        if int(v.get("count", 0)) == int(nic.get("count", 0)):
+            nic.update(v)
     if c.get("nodes_per_rack"):
         p["nodes_per_rack"] = int(c["nodes_per_rack"])
     gpn, npr = int(p["gpus_per_node"]), int(p["nodes_per_rack"])
