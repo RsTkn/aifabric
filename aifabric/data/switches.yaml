@@ -10,6 +10,8 @@
 aliases:
   SSE-T8264: SSE-T8264S
   SSE-C4632: SSE-C4632SB
+  SSE-8032S: SSE-T8032
+  SSE-T8032S: SSE-T8032
 
 # Port group fields
 #   count     faceplate cages in the group
@@ -89,10 +91,12 @@ switches:
       - {count: 64, speed: 1600, cage: CPO, connector: MMC-16, lane_gbps: 200, breakout: [2, 4, 8]}
 
   SSE-T8032:
-    description: "32x twin-port OSFP (2x 400GbE each), 1U"
-    asic: "not stated (25.6T class)"
+    # 100G SerDes (8 x 100G lanes per OSFP): lane-compatible with 100G-lane NICs such as BlueField-3 and
+    # AMD Pensando Salina (per user, 2026-12-09). Good front-end leaf/spine for small clusters.
+    description: "32x twin-port OSFP (2x 400GbE each), 25.6 Tb/s, 100G SerDes, 1U"
+    asic: "not stated (25.6T class, 100G SerDes)"
     asic_inferred: true
-    generation: TH4-class
+    generation: 25.6T-100G
     capacity_tbps: 25.6
     ru: 1
     cooling: air
@@ -101,7 +105,7 @@ switches:
     power_w: null
     roles: [fe-leaf, fe-spine, storage-leaf, storage-spine]
     ports:
-      - {count: 32, speed: 800, cage: OSFP, lane_gbps: 100, breakout: [2]}
+      - {count: 32, speed: 800, cage: OSFP, lane_gbps: 100, breakout: [2, 4, 8]}   # 2x400G / 4x200G / 8x100G
 
   SSE-T7132S:
     description: "32x 400GbE QSFP-DD, 1U"

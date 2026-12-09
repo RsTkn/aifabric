@@ -133,6 +133,15 @@ class BackendSizing(unittest.TestCase):
         self.assertTrue(design(cluster={"platform": "mi450-helios", "racks": 2})["networks"]["backend"]["enabled"])
         self.assertTrue(design(cluster={"platform": "hgx-h100", "gpus": 32})["networks"]["backend"]["enabled"])
 
+    def test_8032_front_end_for_small_clusters(self):
+        # SSE-T8032 (alias SSE-8032S): 100G SerDes, OSFP 800G breaks out 2x400G / 4x200G -> BF3 / Salina front-end
+        for plat in ("mi450-helios", "hgx-b300", "gb300-nvl72"):
+            d = design(cluster={"platform": plat, "racks": 2}, frontend={"leaf": "SSE-8032S", "spine": "SSE-8032S"})
+            fe = d["networks"]["frontend"]
+            self.assertEqual({s["model"] for s in fe["switches"]}, {"SSE-T8032"})
+            self.assertTrue(all(c["ok"] for c in d["checks"]), [c for c in d["checks"] if not c["ok"]])
+            self.assertEqual(d["bom"]["warnings"], [])
+
     def test_part_filled_leaf_uplinks_match_load(self):
         # 2 Helios racks, 2 planes: 36 x 800G down per leaf -> 18 x 1.6T up (1:1), not the whole 32-port group
         d = design(cluster={"platform": "mi450-helios", "racks": 2}, backend={"planes": 2})
