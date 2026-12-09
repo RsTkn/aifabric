@@ -142,6 +142,23 @@ class BackendSizing(unittest.TestCase):
             self.assertTrue(all(c["ok"] for c in d["checks"]), [c for c in d["checks"] if not c["ok"]])
             self.assertEqual(d["bom"]["warnings"], [])
 
+    def test_frontend_uplinks_one_to_one_per_leaf_role(self):
+        # 1 Helios rack + 12 storage nodes (2 x 400G): each leaf pair gets uplinks equal to its own downlinks
+        d = design(cluster={"platform": "mi450-helios", "racks": 1}, storage={"nodes": 12})
+        fe = d["networks"]["frontend"]
+        up = {r["role"]: (r["uplinks"], r["up_speed"]) for r in fe["leaf_uplinks"]}
+        self.assertEqual(up, {"compute": (18, 400), "storage": (12, 400), "control": (2, 400), "border": (2, 400)})
+        self.assertEqual((fe["spines"], fe["achieved_oversub"]), (2, 1.0))
+        ls = [l for l in fe["links"] if l["tier"] == "leaf-spine"][0]
+        self.assertEqual(ls["links"], 2 * (18 + 12 + 2 + 2))
+        svg = all_svgs(d)["frontend"]
+        for txt in ("18 x 400G per leaf \u00b7 9 to each spine", "12 x 400G per leaf \u00b7 6 to each spine",
+                    "18 x 400G</text>", "to A and B", "12 x 400G</text>", "4 x 200G</text>"):
+            self.assertIn(txt, svg)
+        # the Helios 140-rack reference front-end is unchanged: 64 spines, 64 x 400G per compute leaf
+        ref = design(cluster={"platform": "mi450-helios", "racks": 140})["networks"]["frontend"]
+        self.assertEqual((ref["spines"], ref["up_per_leaf"], ref["up_speed"]), (64, 64, 400))
+
     def test_part_filled_leaf_uplinks_match_load(self):
         # 2 Helios racks, 2 planes: 36 x 800G down per leaf -> 18 x 1.6T up (1:1), not the whole 32-port group
         d = design(cluster={"platform": "mi450-helios", "racks": 2}, backend={"planes": 2})

@@ -351,10 +351,15 @@ def size_backend_plane(nodes: int, rails: int, speed: int, nic_e: Dict[str, Any]
 def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Switch, spine: Switch,
                          oversub: float, dual_homed: bool, nic_media: str, fabric_media: str,
                          border_leaves: int, leaves_override: Optional[int] = None,
-                         service_leaves: int = 0) -> Dict[str, Any]:
+                         service_leaves: int = 0,
+                         leaf_roles: Optional[List[Dict[str, Any]]] = None,
+                         compute_loads: Optional[List[float]] = None) -> Dict[str, Any]:
     """classes: [{name, count, ports, speed, cage, lane_gbps, model}] endpoint classes.
     A class with "_service": True sits on dedicated service leaves (counted in service_leaves), not on the
-    compute leaves. leaves_override fixes the compute leaf count (e.g. leaves per scalable unit)."""
+    compute leaves. leaves_override fixes the compute leaf count (e.g. leaves per scalable unit).
+    leaf_roles: the non-compute leaves with their own load, [{role, leaves, down_gbps (per leaf)}] — each gets
+    uplinks 1:1 with its own load; non-compute leaves not listed are sized like a compute leaf.
+    compute_loads: per compute leaf downlink Gb/s (from the leaf groups), so each leaf is sized to its own load."""
     notes: List[str] = []
     links: List[Dict[str, Any]] = []
     classes = [c for c in classes if c["count"] and c["ports"]]
@@ -400,6 +405,8 @@ def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Swit
     total_leaves = leaves + border_leaves
     collapsed = leaves <= 2 and border_leaves == 0
     S = 0
+    leaf_uplinks: List[Dict[str, Any]] = []
+    c_bw = 0.0
     if not collapsed:
         # try native uplinks first, then broken-out uplinks (more spine radix) until 2 tiers fit
         ug = lp["up_group"]
@@ -431,11 +438,65 @@ def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Swit
                                         base_u, native_up, native_need, E, fabric_media, oversub)
         if up_speed != native_up:
             notes.append(f"Uplinks broken out to {up_speed}G so the spine tier can reach {total_leaves} leaves.")
+        # 1:1 per leaf: every leaf gets the uplink bandwidth of its own downlinks (compute leaves by their actual
+        # load when compute_loads is given, else the busiest), in links that stripe evenly over the spines. A port
+        # may run as 2 legs, one to each of 2 spines, so e.g. 7.2T down = 9 x 800G ports = 18 x 400G links, 9 to each
+        # of 2 spines. Spines: start from the count above, add more only if the 1:1 uplinks do not fit.
+        busiest = native_need / float(leaves) if leaves_override else \
+            min(float(lp["down_ports"]), native_need / (2.0 if dual_homed else 1.0))
+        c_bw = busiest * dg.speed / oversub
+        roles = []
+        if compute_loads and len(compute_loads) == leaves:
+            for bw in sorted(set(round(x, 3) for x in compute_loads), reverse=True):
+                roles.append({"role": "compute", "leaves": sum(1 for x in compute_loads if round(x, 3) == bw),
+                              "down_gbps": bw / oversub})
+            c_bw = roles[0]["down_gbps"]
+        else:
+            roles.append({"role": "compute", "leaves": leaves, "down_gbps": c_bw})
+        listed = 0
+        for r_ in leaf_roles or []:
+            if r_.get("leaves"):
+                roles.append({"role": r_["role"], "leaves": int(r_["leaves"]), "down_gbps": float(r_["down_gbps"]) / oversub})
+                listed += int(r_["leaves"])
+        if total_leaves - leaves - listed > 0:
+            roles.append({"role": "other", "leaves": total_leaves - leaves - listed, "down_gbps": c_bw})
+        speeds = [up_speed] + ([up_speed // 2] if up_speed % 2 == 0 and ug.split_factor(up_speed // 2) else [])
+        pick = None
+        for s_c in range(max(S, 2 if total_leaves > 1 else 1), u_max * max(ug.speed // speeds[-1], 1) + 1):
+            for us in speeds:
+                try:
+                    sg_u = spine_group(spine, us)
+                except DesignError:
+                    continue
+                eff_u = sg_u.count * sg_u.split_factor(us)
+                per_port = max(ug.speed // us, 1)
+                ls = [max(s_c, ceil_div(ceil_div(int(math.ceil(r_["down_gbps"] - 1e-6)), us), s_c) * s_c)
+                      for r_ in roles]
+                tot = sum(l_ * r_["leaves"] for l_, r_ in zip(ls, roles))
+                if tot > s_c * eff_u or total_leaves > eff_u or max(ls) > u_max * per_port:
+                    continue
+                # least spare compute-leaf uplink bandwidth (exact 1:1), then the faster link (fewer fibers)
+                spare = sum((l_ * us - r_["down_gbps"]) * r_["leaves"] for l_, r_ in zip(ls, roles)
+                            if r_["role"] == "compute")
+                if pick is None or (spare, -us) < pick[0]:
+                    pick = ((spare, -us), us, s_c, ls, sg_u, tot)
+            if pick:
+                break
+        if pick:
+            _, up_speed, S, ls, sg, tot = pick
+            for r_, l_ in zip(roles, ls):
+                r_["uplinks"], r_["up_speed"] = l_, up_speed
+            u = ls[0]
+        else:
+            tot = total_leaves * u
+            for r_ in roles:
+                r_["uplinks"], r_["up_speed"] = u, up_speed
         le = switch_end(leaf, ug, up_speed, "leaf")
         se = switch_end(spine, sg, up_speed, "spine")
-        links.append(link_group(network, "leaf-spine", total_leaves * u, up_speed, le, se, fabric_media,
-                                a_ports=ceil_div(total_leaves * u, le["split"]),
-                                b_ports=S * ceil_div(total_leaves * (u // S), se["split"])))
+        links.append(link_group(network, "leaf-spine", tot, up_speed, le, se, fabric_media,
+                                a_ports=sum(ceil_div(r_["uplinks"], le["split"]) * r_["leaves"] for r_ in roles),
+                                b_ports=ceil_div(tot, se["split"])))
+        leaf_uplinks = roles
         if border_leaves - service_leaves:
             notes.append(f"{border_leaves - service_leaves} border leaves ({leaf.model}) connect the fabric to the DC core / "
                          f"internet edge; their external uplinks are not in this BOM.")
@@ -443,13 +504,16 @@ def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Swit
         notes.append("Two leaves only: collapsed leaf pair, no spine tier. Uplinks go straight to the DC core.")
     per_leaf_bw = native_need / leaves * dg.speed
     achieved = per_leaf_bw / float(u * up_speed) if u else 0.0
+    if leaf_uplinks:
+        achieved = c_bw * oversub / float(u * up_speed)
     return {"enabled": True, "endpoints": E, "leaves": leaves, "border_leaves": border_leaves - service_leaves,
             "service_leaves": service_leaves,
             "spines": S, "superspines": 0, "tiers": 2 if S else 1, "leaf_model": leaf.model, "spine_model": spine.model if S else None,
             "up_per_leaf": u, "up_speed": up_speed, "achieved_oversub": round(achieved, 3),
             "leaf_down_ports": lp["down_ports"], "leaf_down_ports_used_avg": round(native_need / leaves, 1),
             "classes": [{k: v for k, v in c.items() if not k.startswith("_")} for c in classes],
-            "links": links, "notes": notes, "collapsed": collapsed}
+            "links": links, "notes": notes, "collapsed": collapsed,
+            "leaf_uplinks": leaf_uplinks}
 
 
 def _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves, border_leaves, u, up_speed,

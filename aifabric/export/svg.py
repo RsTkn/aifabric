@@ -471,6 +471,10 @@ def ethernet_svg(d: Dict[str, Any], name: str, title: str) -> str:
 PORT_A, PORT_B, SPINE_C, SVC_C = "#2563eb", "#d97706", "#475569", "#7c3aed"
 
 
+def _gs(speed: int) -> str:
+    return "%gT" % (speed / 1000.0) if speed >= 1000 else "%dG" % speed
+
+
 def frontend_svg(d: Dict[str, Any], title: str) -> str:
     """Front-end fabric: spines, dual-homed leaf pairs, and compute racks as endpoints.
     Each rack's node port 1 goes to leaf A and port 2 to leaf B of its leaf pair."""
@@ -570,6 +574,18 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             head = "Border leaf pair%s" % ("s" if it["leaves"] > 2 else "")
         out.append(_r(x, y_lf - 22, w, lf_h + 44, col, col, 1.2, 8, op=0.06))
         out.append(_t(x + 8, y_lf - 8, head, 10, col, weight="700"))
+        # uplinks per leaf (1:1 with that leaf's downlinks)
+        ru = n.get("role_uplinks") or {}
+        if it["kind"] == "compute":
+            up = (it["g"].get("uplinks"), it["g"].get("up_speed"))
+        elif it["kind"] == "service":
+            up = ((ru.get(it["name"]) or {}).get("uplinks"), (ru.get(it["name"]) or {}).get("up_speed"))
+        else:
+            b_ = ru.get("border") or ru.get("other") or {}
+            up = (b_.get("uplinks"), b_.get("up_speed"))
+        if up[0] and n.get("spines"):
+            out.append(_t(x + w / 2, y_lf - 30, "\u2191 %d x %s per leaf \u00b7 %d to each spine" % (
+                up[0], _gs(up[1]), up[0] // n["spines"]), 9, INK, "middle", "600"))
         nb = 2 if (dual or it["kind"] != "compute") else 1
         bw = (w - 16 - 30 * (nb - 1)) / float(nb)
         leaf_c = []
@@ -599,6 +615,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                     out.append(_l(rx + 5, y_rk + 8 + t * 6, rx + rw - 5, y_rk + 8 + t * 6, "#9ca3af", 1))
                 out.append(_t(rx + rw / 2, y_rk + 66, rk["rack"], 10, INK, "middle", "600"))
                 out.append(_t(rx + rw / 2, y_rk + 79, "%d %ss" % (rk["nodes"], term.split()[-1]), 8, MUTED, "middle"))
+                per = rk["nodes"] * max(comp["ports"] // (2 if dual else 1), 1)
+                out.append(_t(rx + rw / 2, y_rk + 91, "%d x %s" % (per, _gs(comp["speed"])), 8, INK, "middle", "600"))
+                out.append(_t(rx + rw / 2, y_rk + 101, "to A and B" if dual else "to leaf", 8, MUTED, "middle"))
                 if dual:
                     lines.append(_l(rx + rw / 2 - 5, y_rk, leaf_c[0], y_lf + lf_h, PORT_A, 1.4, 0.8))
                     lines.append(_l(rx + rw / 2 + 5, y_rk, leaf_c[1], y_lf + lf_h, PORT_B, 1.4, 0.8))
@@ -608,10 +627,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 out.append(_t(rx0 + tot - 14, y_rk + 30, "+%d" % (len(rs) - len(shown)), 10, MUTED, "middle"))
             oth = it["g"].get("others") or {}
             if rs:
-                out.append(_t(x + w / 2, y_rk + 96, "%d %ss · %d x %dG per leaf" % (
+                out.append(_t(x + w / 2, y_rk + 118, "%d %ss · %d x %dG per leaf" % (
                     it["g"]["nodes"], term, it["g"]["links_per_leaf"], comp["speed"]), 9, MUTED, "middle"))
             if oth and rs:
-                out.append(_t(x + w / 2, y_rk + 110, "+ " + ", ".join("%d %s" % (v, k.lower()) for k, v in oth.items()),
+                out.append(_t(x + w / 2, y_rk + 132, "+ " + ", ".join("%d %s" % (v, k.lower()) for k, v in oth.items()),
                               9, SVC_C, "middle"))
             if not rs and oth:
                 bx_ = x + 10
@@ -625,17 +644,27 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 else "DC core / edge (not in BOM)"
             out.append(_r(x + 10, y_rk, w - 20, 40, "#ffffff", col, 1, 6, dash="4 3"))
             out += _wrap(x + 18, y_rk + 16, label, 26)
+            nl = 2 if dual else 1
+            if it["kind"] == "service":
+                svc_cls = storage if it["name"] == "storage" else other
+                per = " + ".join("%d x %s" % (c["count"] * c["ports"] // nl, _gs(int(c["speed"]))) for c in svc_cls)
+            else:
+                be_ = [l for l in n.get("links", []) if l["tier"] == "border-edge"]
+                per = ("%d x %s" % (be_[0]["links"] // max(it["leaves"], 1), _gs(be_[0]["speed"]))) if be_ else ""
+            if per:
+                out.append(_t(x + w / 2, y_rk + 56, per, 8, INK, "middle", "600"))
+                out.append(_t(x + w / 2, y_rk + 66, "to each leaf" if nl == 2 else "to the leaf", 8, MUTED, "middle"))
             for lc in leaf_c:
                 lines.append(_l(x + w / 2, y_rk, lc, y_lf + lf_h, col, 1.1, 0.6))
         x += w + gap
 
     # ---- legend
-    y_lg = y_rk + 130
+    y_lg = y_rk + 150
     legend = []
     if dual:
         legend.append((PORT_A, "Port 1 -> leaf A"))
         legend.append((PORT_B, "Port 2 -> leaf B"))
-    legend.append((LINE, "Leaf uplinks to every spine (sample drawn)"))
+    legend.append((LINE, "Leaf uplinks to every spine (sample drawn; counts 1:1 with each leaf's downlinks)"))
     lx = 20
     for c, s in legend:
         out.append(_l(lx, y_lg, lx + 26, y_lg, c, 3))

@@ -553,9 +553,31 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
             service[g] = max(2, _even(ceil_div(n, lp0["down_ports"])))
     n_service = sum(service.values())
     border = int(f.get("border_leaves", 0))
+    # each non-compute leaf type is sized 1:1 with its own load: service leaves carry their endpoints (spread
+    # over the pair), border leaves their edge-router links
+    roles = []
+    for g, k in service.items():
+        bw = sum(int(c["count"]) * int(c["ports"]) * int(c["speed"]) for c in classes[1:] if c.get("_group") == g)
+        roles.append({"role": g, "leaves": k, "down_gbps": bw / float(k)})
+    edges = int(f.get("edge_routers") or 0)
+    if edges and border:
+        roles.append({"role": "border", "leaves": border, "down_gbps": edges * int(f.get("edge_links_per_border") or 1)
+                      * int(f.get("edge_speed") or 400)})
     r = size_ethernet_fabric("frontend", classes, leaf, spine, oversub, dual, f["nic_media"],
                              f["fabric_media"], border, leaves_override=sum(per_su) if per_su else None,
-                             service_leaves=n_service)
+                             service_leaves=n_service, leaf_roles=roles)
+    # second pass: size each compute leaf's uplinks to its own load (leaf groups fill in rack order, so the last
+    # group is often part-full)
+    if r.get("enabled") and r.get("tiers") == 2:
+        lg0 = _frontend_leaf_groups(cl, classes, dual, dl, r["leaves"], per_su, be["su_nodes"] if per_su else 0)
+        nat = (leaf.group("down") or leaf.uniform).speed
+        loads = []
+        for g in lg0["groups"]:
+            loads += [g["ports_used"] * nat] * g["leaves"]
+        if len(loads) == r["leaves"]:
+            r = size_ethernet_fabric("frontend", classes, leaf, spine, oversub, dual, f["nic_media"],
+                                     f["fabric_media"], border, leaves_override=sum(per_su) if per_su else None,
+                                     service_leaves=n_service, leaf_roles=roles, compute_loads=loads)
     if not r.get("enabled"):
         return r
     if per_su:
@@ -572,6 +594,18 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
                 su_racks) if be_on else "Leaf scope (auto): leaf ports filled across the cluster.")
     r["leaf_groups"] = _frontend_leaf_groups(cl, classes, dual, dl, r["leaves"], per_su,
                                              be["su_nodes"] if per_su else 0)
+    # uplinks per leaf, for the topology: each compute leaf group by its load, service and border pairs by role
+    nat = (leaf.group("down") or leaf.uniform).speed
+    by_role = {}
+    for x in r.get("leaf_uplinks") or []:
+        by_role.setdefault(x["role"], []).append(x)
+    for g in r["leaf_groups"]["groups"]:
+        bw = g["ports_used"] * nat / oversub
+        m = min(by_role.get("compute") or [{}], key=lambda x: abs(x.get("down_gbps", 0) - bw))
+        if m:
+            g["uplinks"], g["up_speed"] = m["uplinks"], m["up_speed"]
+    r["role_uplinks"] = {k: {"uplinks": v[0]["uplinks"], "up_speed": v[0]["up_speed"]}
+                         for k, v in by_role.items() if k != "compute"}
     if dual and compute["ports"] >= 2:
         r["dual_homing"] = "%d x %dG per %s: port 1 -> leaf A, port 2 -> leaf B of a leaf pair" % (
             compute["ports"], compute["speed"], p.get("node_term", "node"))
@@ -584,7 +618,6 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
         r["notes"].append("Dedicated service leaf pairs: %s." % ", ".join(
             "%s %d" % (g, n) for g, n in service.items()))
     # border leaves to external edge routers
-    edges = int(f.get("edge_routers") or 0)
     if edges and border:
         es = int(f.get("edge_speed") or 400)
         dg = (leaf.group("down") or leaf.uniform)
