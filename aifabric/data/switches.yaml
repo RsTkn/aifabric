@@ -69,7 +69,7 @@ switches:
     heatsink: finned
     nos: "Supermicro Enterprise Advanced SONiC"
     power_w: null
-    roles: [leaf, spine, superspine, fe-spine, storage-spine]
+    roles: [leaf, spine, superspine]       # 200G lanes: not for front-end / storage (100G-lane NICs and switches)
     ports:
       - {count: 64, speed: 1600, cage: OSFP1600, lane_gbps: 200, breakout: [2, 4, 8]}
 

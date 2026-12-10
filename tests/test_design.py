@@ -9,6 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from aifabric import run_design  # noqa: E402
+from aifabric.catalog import Catalog  # noqa: E402
 from aifabric.export.report import bom_csv, to_markdown  # noqa: E402
 from aifabric.export.svg import all_svgs  # noqa: E402
 from aifabric.export.xlsx import to_xlsx  # noqa: E402
@@ -158,6 +159,50 @@ class BackendSizing(unittest.TestCase):
         # the Helios 140-rack reference front-end is unchanged: 64 spines, 64 x 400G per compute leaf
         ref = design(cluster={"platform": "mi450-helios", "racks": 140})["networks"]["frontend"]
         self.assertEqual((ref["spines"], ref["up_per_leaf"], ref["up_speed"]), (64, 64, 400))
+
+    def test_frontend_links_at_least_400g_and_64_spines(self):
+        # 128 Helios racks: whatever the front-end switches, leaf-spine links stay >= 400G and a 2-tier front-end
+        # has at most 64 spines; past that it goes 3-tier (was: 128 spines at 400G, or 128 x 200G uplinks)
+        for leaf, spine, scope in (("SSE-T8164", "SSE-T8164", "cluster"), ("SSE-T8196", "SSE-T8196", "su"),
+                                   ("SSE-T8032", "SSE-T8164", "su")):
+            fe = design(cluster={"platform": "mi450-helios", "racks": 128},
+                        frontend={"leaf": leaf, "spine": spine, "leaf_scope": scope})["networks"]["frontend"]
+            for l in fe["links"]:
+                if "spine" in l["tier"]:
+                    self.assertGreaterEqual(l["speed"], 400, (leaf, spine, l["tier"]))
+            if fe["tiers"] == 2:
+                self.assertLessEqual(fe["spines"], 64, (leaf, spine))
+            else:
+                self.assertLessEqual(fe["spines_per_pod"], 64)
+            self.assertLessEqual(fe["achieved_oversub"], 1.0)
+        # SSE-T8032 leaves (16 x 800G up) on SSE-T8164: 3-tier, 5 pods x 16 spines + 48 super-spines, all at 800G
+        d = design(cluster={"platform": "mi450-helios", "racks": 128},
+                   frontend={"leaf": "SSE-T8032", "spine": "SSE-T8164", "leaf_scope": "su"})
+        fe = d["networks"]["frontend"]
+        self.assertEqual((fe["tiers"], fe["pods"], fe["spines_per_pod"], fe["spines"], fe["superspines"],
+                          fe["up_per_leaf"], fe["up_speed"]), (3, 5, 16, 80, 48, 16, 800))
+        ls = {l["tier"]: l["links"] for l in fe["links"]}
+        self.assertEqual(ls["leaf-spine"], ls["spine-superspine"])          # spine uplinks 1:1
+        self.assertIn("1 to each pod spine", all_svgs(d)["frontend"])
+        # default Helios front-end (SSE-T8164) at 128 racks stays 2-tier: 64 spines, 64 x 400G per leaf
+        fe = design(cluster={"platform": "mi450-helios", "racks": 128})["networks"]["frontend"]
+        self.assertEqual((fe["tiers"], fe["spines"], fe["up_per_leaf"], fe["up_speed"]), (2, 64, 64, 400))
+
+    def test_frontend_rejects_200g_lane_switches(self):
+        # Helios and Vera Rubin front-end NICs run 100G SerDes lanes: SSE-T8264S/C (200G lanes) cannot be a
+        # front-end or storage leaf or spine, and the web UI does not offer them there
+        for plat in ("mi450-helios", "vr-nvl144"):
+            for fe in ({"leaf": "SSE-T8264S", "spine": "SSE-T8264S"}, {"leaf": "SSE-T8164", "spine": "SSE-T8264S"},
+                       {"leaf": "SSE-T8264C", "spine": "SSE-T8164"}):
+                r = run_design({"cluster": {"platform": plat, "racks": 4}, "frontend": fe})
+                self.assertFalse(r["ok"], (plat, fe))
+                self.assertIn("SerDes lanes", r["error"])
+        r = run_design({"cluster": {"platform": "mi450-helios", "racks": 4},
+                        "storage": {"mode": "dedicated", "spine": "SSE-T8264S"}})
+        self.assertFalse(r["ok"])
+        cat = Catalog()
+        for m in ("SSE-T8264S", "SSE-T8264C"):
+            self.assertFalse({"fe-leaf", "fe-spine", "storage-leaf", "storage-spine"} & set(cat.switch(m).roles), m)
 
     def test_part_filled_leaf_uplinks_match_load(self):
         # 2 Helios racks, 2 planes: 36 x 800G down per leaf -> 18 x 1.6T up (1:1), not the whole 32-port group

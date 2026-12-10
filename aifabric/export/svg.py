@@ -533,6 +533,8 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             out.append('<g opacity="0.3">')
         out.append(_t(20, y_sp + 18, "Spine", 13, weight="600"))
         out.append(_t(20, y_sp + 33, "x%d %s" % (ns, n["spine_model"]), 10, MUTED))
+        if n.get("pods"):
+            out.append(_t(20, y_sp + 46, "%d pods x %d" % (n["pods"], n["spines_per_pod"]), 10, MUTED))
         for k, si in enumerate(shown):
             x = x0 + k * (sw + 8)
             if si is None:
@@ -542,7 +544,8 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             out.append(_t(x + sw / 2, y_sp + 18, "S%d" % (si + 1), 10, INK, "middle"))
             sp_x.append(x + sw / 2)
         if n.get("superspines"):
-            out.append(_t(Wd - 20, y_sp - 8, "+ %d super-spines (3-tier)" % n["superspines"], 10, MUTED, "end"))
+            out.append(_t(Wd - 20, y_sp - 8, "+ %d super-spines (3-tier; spine uplinks 1:1)" % n["superspines"],
+                              10, MUTED, "end"))
         if done:
             out.append("</g>")
             out.append(_t(20, y_sp + 48, "installed on Day-1", 10, MUTED, weight="700"))
@@ -584,8 +587,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             b_ = ru.get("border") or ru.get("other") or {}
             up = (b_.get("uplinks"), b_.get("up_speed"))
         if up[0] and n.get("spines"):
-            out.append(_t(x + w / 2, y_lf - 30, "\u2191 %d x %s per leaf \u00b7 %d to each spine" % (
-                up[0], _gs(up[1]), up[0] // n["spines"]), 9, INK, "middle", "600"))
+            sp_n = n.get("spines_per_pod") or n["spines"]
+            out.append(_t(x + w / 2, y_lf - 30, "\u2191 %d x %s per leaf \u00b7 %d to each %sspine" % (
+                up[0], _gs(up[1]), up[0] // sp_n, "pod " if n.get("spines_per_pod") else ""),
+                9, INK, "middle", "600"))
         nb = 2 if (dual or it["kind"] != "compute") else 1
         bw = (w - 16 - 30 * (nb - 1)) / float(nb)
         leaf_c = []
@@ -677,8 +682,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         cl["nodes_per_rack"], term, comp.get("model", ""),
         "Each back-end SU has its own leaf pairs; trays are spread evenly over them" if n.get("leaf_scope") == "su"
         else "Leaf pairs are filled to capacity in rack order, so a rack can span two pairs"))
-    facts.append("Totals: %d compute + %d border + %d service leaves, %d spines; uplinks %d x %dG per leaf; "
+    facts.append("Totals: %d compute + %d border + %d service leaves, %d spines%s; uplinks %d x %dG per leaf; "
                  "oversubscription %s:1." % (n["leaves"], border, n.get("service_leaves", 0), n.get("spines") or 0,
+                                              (" + %d super-spines" % n["superspines"]) if n.get("superspines") else "",
                                               n["up_per_leaf"], n["up_speed"], n["achieved_oversub"]))
     for i, f in enumerate(facts):
         out.append(_t(20, y_lg + 26 + i * 18, f, 11, MUTED))

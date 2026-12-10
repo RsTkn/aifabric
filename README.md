@@ -288,7 +288,12 @@ equal links to every spine.
 
 Every run lists the **plane options** it considered: tiers, switches, optics, max GPUs at 2 tiers, and lane compatibility.
 It also prints a **switch comparison** of the best design on SSE-T8164 vs SSE-T8264S vs SSE-T8264C.
-Front-end and storage fabrics break out uplinks, and grow to 3 tiers when 2 tiers no longer fit.
+Front-end and storage fabrics use **100G-SerDes switches only** (SSE-T8164, SSE-T8196, SSE-T8032): every
+front-end NIC (BlueField-3/4, Pensando Salina) runs 100G lanes, so the 200G-lane TH6 SSE-T8264S / SSE-T8264C is
+rejected as a front-end or storage leaf or spine. They size every leaf's uplinks 1:1 with its own load. Leaf-spine links run at the
+native uplink speed or a breakout of it, **never below 400G**. A 2-tier fabric has **at most 64 spines**; when the
+leaves do not fit on that, it grows to 3 tiers (pods of leaves and spines, super-spines in one plane per pod
+spine, spine uplinks 1:1 with their leaf links), using the link speed that needs the fewest switches.
 
 Reference points (all 2-tier, lane-compatible):
 
