@@ -292,8 +292,13 @@ Front-end and storage fabrics use **100G-SerDes switches only** (SSE-T8164, SSE-
 front-end NIC (BlueField-3/4, Pensando Salina) runs 100G lanes, so the 200G-lane TH6 SSE-T8264S / SSE-T8264C is
 rejected as a front-end or storage leaf or spine. They size every leaf's uplinks 1:1 with its own load. Leaf-spine links run at the
 native uplink speed or a breakout of it, **never below 400G**. A 2-tier fabric has **at most 64 spines**; when the
-leaves do not fit on that, it grows to 3 tiers (pods of leaves and spines, super-spines in one plane per pod
-spine, spine uplinks 1:1 with their leaf links), using the link speed that needs the fewest switches.
+leaves do not fit on that, it grows to 3 tiers, using the link speed that needs the fewest switches:
+compute leaf pairs fill **compute pods** (spines per pod = a divisor of the leaf's uplinks, at most 64), and the
+storage, control and border leaves sit in a **services pod** with fewer spines. Spine j of every compute pod
+connects to the super-spines of plane j; each spine sends up at least as many links as come down from its
+leaves (non-blocking), striped evenly over its super-spines. The front-end diagram draws the super-spines, the
+pods and their spines. Example: 224 Helios racks, cluster-wide leaves: 126 leaves, 4 pods x 32 spines + 2
+services spines, 64 super-spines, all 800G.
 
 Reference points (all 2-tier, lane-compatible):
 

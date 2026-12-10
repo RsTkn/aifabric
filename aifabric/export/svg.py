@@ -508,6 +508,31 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     if border:
         items.append({"kind": "border", "leaves": border, "w": 170})
     gap = 18
+    pp = n.get("pod_plan") or []
+    if pp:
+        # compute groups fill the compute pods in order; service / border pairs sit in the services pod
+        ends, acc = [], 0
+        for pd in pp:
+            acc += pd["roles"].get("compute", 0)
+            ends.append((acc, pd["pod"]))
+        starts, acc = [], 0
+        for g in groups:
+            starts.append(acc)
+            acc += g["leaves"]
+
+        def pod_of_leaf(i):
+            return next((pn for e, pn in ends if i < e), pp[-1]["pod"])
+        shown_gi = [gi for gi in _pick(len(groups), 4) if gi is not None]
+        for it in items:
+            if it["kind"] == "compute":
+                it["pod"] = pod_of_leaf(starts[groups.index(it["g"])])
+            elif it["kind"] == "gap":
+                hid = range(shown_gi[-2] + 1, shown_gi[-1]) if len(shown_gi) >= 2 else range(0)
+                ps = sorted({pod_of_leaf(starts[i]) for i in hid})
+                it["pods"] = ps
+            else:
+                role = it.get("name", "border")
+                it["pod"] = next((pd["pod"] for pd in pp if role in pd["roles"]), pp[-1]["pod"])
     Wd = max(1200, int(40 + sum(i["w"] for i in items) + gap * (len(items) - 1)))
     out: List[str] = []
 
@@ -520,7 +545,81 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
 
     # ---- spine row
     y_sp = 80
-    if n.get("spines"):
+    lines: List[str] = []
+    pod_sp: Dict[int, List[float]] = {}
+    if pp:
+        y_ss, y_sp = 80, 210
+        # super-spines
+        nss = n["superspines"]
+        shown = _pick(nss, 10)
+        span = sum(i["w"] for i in items) + gap * (len(items) - 1)
+        sw = min(64.0, (Wd - 300) / float(len(shown)) - 8)
+        row_w = len(shown) * (sw + 8) - 8
+        x0 = max(160.0, 20 + (span - row_w) / 2.0)
+        out.append(_t(20, y_ss + 14, "Super-spine", 13, weight="600"))
+        out.append(_t(20, y_ss + 29, "x%d %s" % (nss, n["spine_model"]), 10, MUTED))
+        out.append(_t(20, y_ss + 42, "%d planes x %d" % (n["spines_per_pod"], n["superspines_per_plane"]), 10, MUTED))
+        ss_x = []
+        for k, si in enumerate(shown):
+            x = x0 + k * (sw + 8)
+            if si is None:
+                out.append(_t(x + sw / 2, y_ss + 20, "…", 16, MUTED, "middle"))
+                continue
+            out.append(_r(x, y_ss, sw, 28, FILL, "#0f172a", 1.5, 5))
+            out.append(_t(x + sw / 2, y_ss + 18, "SS%d" % (si + 1), 10, INK, "middle"))
+            ss_x.append(x + sw / 2)
+        out.append(_t(Wd - 20, y_ss - 8, "Spine j of every pod -> the %d super-spines of plane j; spine uplinks = "
+                      "spine downlinks (non-blocking)" % n["superspines_per_plane"], 10, MUTED, "end"))
+        # pod bands over the leaves of each pod
+        out.append(_t(20, y_sp - 26, "Spine", 13, weight="600"))
+        out.append(_t(20, y_sp - 11, "x%d %s in %d pods" % (n["spines"], n["spine_model"], n["pods"]), 10, MUTED))
+        segs: List[List[Any]] = []
+        x = 20.0
+        for it in items:
+            key = it.get("pod") if it["kind"] != "gap" else ("gap",)
+            if segs and segs[-1][0] == key:
+                segs[-1][2] = x + it["w"]
+            else:
+                segs.append([key, x, x + it["w"], it])
+            x += it["w"] + gap
+        for key, xa, xb, it in segs:
+            if key == ("gap",):
+                ps = it.get("pods") or []
+                if ps:
+                    out.append(_t((xa + xb) / 2, y_sp + 18, "…", 16, MUTED, "middle"))
+                    out.append(_t((xa + xb) / 2, y_sp + 32, "in pod%s %s" % ("s" if len(ps) > 1 else "", "–".join(
+                        str(v) for v in ([ps[0], ps[-1]] if len(ps) > 1 else ps))), 9, MUTED, "middle"))
+                continue
+            pd = next(q for q in pp if q["pod"] == key)
+            col = SPINE_C if pd["kind"] == "compute" else SVC_C
+            out.append(_r(xa, y_sp - 4, xb - xa, 54, col, col, 1.2, 8, op=0.06))
+            out.append(_t(xa + 8, y_sp + 8, "%s pod %d · %d spines" % (
+                "Compute" if pd["kind"] == "compute" else "Services", pd["pod"], pd["spines"]), 10, col, weight="700"))
+            out.append(_t(xb - 8, y_sp + 47, "%d down / %d up per spine" % (pd["spine_down"], pd["spine_up"]),
+                          8, MUTED, "end"))
+            ns_ = pd["spines"]
+            sh = _pick(ns_, 5)
+            bw_ = min(44.0, (xb - xa - 16) / float(len(sh)) - 6)
+            rw_ = len(sh) * (bw_ + 6) - 6
+            bx0 = xa + (xb - xa - rw_) / 2.0
+            xs = []
+            for kk, si in enumerate(sh):
+                bx = bx0 + kk * (bw_ + 6)
+                if si is None:
+                    out.append(_t(bx + bw_ / 2, y_sp + 34, "…", 14, MUTED, "middle"))
+                    continue
+                out.append(_r(bx, y_sp + 16, bw_, 24, FILL, col, 1.4, 4))
+                out.append(_t(bx + bw_ / 2, y_sp + 32, "S%d" % (si + 1), 9, INK, "middle"))
+                xs.append(bx + bw_ / 2)
+                for sx in (ss_x[:1] + ss_x[-1:] if len(ss_x) > 2 else ss_x):
+                    lines.append(_l(bx + bw_ / 2, y_sp - 4, sx, y_ss + 28, "#94a3b8", 0.7, 0.7))
+            pod_sp[key] = xs
+        out.append(_t(20, y_sp + 70, "\u2191 spine -> super-spine links: %d x %s" % (
+            sum(l["links"] for l in n["links"] if l["tier"] == "spine-superspine"), _gs(n["up_speed"])),
+            9, MUTED))
+        sp_x = []
+        y_sp_bot = y_sp + 40
+    elif n.get("spines"):
         ns = n["spines"]
         shown = _pick(ns, 10)
         sw = min(64.0, (Wd - 300) / float(len(shown)) - 8)
@@ -553,12 +652,13 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         sp_x = []
         out.append(_t(20, y_sp + 18, "Collapsed leaf pair — no spine tier; uplinks go straight to the DC core.", 12, MUTED))
 
+    if not pp:
+        y_sp_bot = y_sp + 28
     # ---- leaf layer + racks
     y_lf = y_sp + 120
     lf_h = 30
     y_rk = y_lf + 120
     x = 20.0
-    lines: List[str] = []
     for it in items:
         w = it["w"]
         if it["kind"] == "gap":
@@ -587,7 +687,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             b_ = ru.get("border") or ru.get("other") or {}
             up = (b_.get("uplinks"), b_.get("up_speed"))
         if up[0] and n.get("spines"):
-            sp_n = n.get("spines_per_pod") or n["spines"]
+            sp_n = next((q["spines"] for q in pp if q["pod"] == it.get("pod")), n["spines"]) if pp else n["spines"]
             out.append(_t(x + w / 2, y_lf - 30, "\u2191 %d x %s per leaf \u00b7 %d to each %sspine" % (
                 up[0], _gs(up[1]), up[0] // sp_n, "pod " if n.get("spines_per_pod") else ""),
                 9, INK, "middle", "600"))
@@ -600,8 +700,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             out.append(_r(bx, y_lf, bw, lf_h, "#ffffff", stroke, 1.8, 4))
             out.append(_t(bx + bw / 2, y_lf + 19, ("Leaf %s" % "AB"[b]) if nb == 2 else "Leaf", 10, INK, "middle", "600"))
             leaf_c.append(bx + bw / 2)
-            for sx in (sp_x[:2] + sp_x[-1:] if len(sp_x) > 3 else sp_x):      # uplinks (sample)
-                lines.append(_l(bx + bw / 2, y_lf, sx, y_sp + 28, LINE, 0.8, 0.9))
+            tgt = pod_sp.get(it.get("pod"), []) if pp else sp_x
+            for sx in (tgt[:2] + tgt[-1:] if len(tgt) > 3 else tgt):      # uplinks (sample)
+                lines.append(_l(bx + bw / 2, y_lf, sx, y_sp_bot, LINE, 0.8, 0.9))
         if nb == 2:     # peer link / ESI pair
             px = x + 8 + bw
             out.append(_l(px, y_lf + lf_h / 2, px + 30, y_lf + lf_h / 2, col, 2, 1, "4 3"))
@@ -669,7 +770,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     if dual:
         legend.append((PORT_A, "Port 1 -> leaf A"))
         legend.append((PORT_B, "Port 2 -> leaf B"))
-    legend.append((LINE, "Leaf uplinks to every spine (sample drawn; counts 1:1 with each leaf's downlinks)"))
+    legend.append((LINE, "Leaf uplinks to every spine%s (sample drawn; counts 1:1 with each leaf's downlinks)" % (
+        " of its pod" if pp else "")))
+    if pp:
+        legend.append(("#94a3b8", "Spine uplinks to the super-spines of its plane(s)"))
     lx = 20
     for c, s in legend:
         out.append(_l(lx, y_lg, lx + 26, y_lg, c, 3))
