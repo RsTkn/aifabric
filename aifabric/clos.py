@@ -568,7 +568,12 @@ def _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves
     if total_leaves - leaves - listed > 0:
         roles.append({"role": "other", "leaves": total_leaves - leaves - listed, "down_gbps": c_bw})
     best = None
-    for us in fe_link_speeds(ug):
+    unit = 2 if dual_homed else 1
+    svc_roles = [r_ for r_ in roles if r_["role"] != "compute"]
+
+    def links_for(bw, us, m):
+        return max(m, ceil_div(int(math.ceil(bw / float(us) - 1e-9)), m) * m)
+    for us in fe_link_speeds(ug):                       # leaf -> spine link speed
         try:
             sg = spine_group(spine, us)
         except DesignError:
@@ -576,114 +581,102 @@ def _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves
         k = sg.count * sg.split_factor(us)
         half = k // 2
         cap = lp["up_ports"] * (ug.speed // us)
-        u_need = max(int(math.ceil(max(r_["down_gbps"] for r_ in roles) / float(us) - 1e-9)), 1)
+        u_need = max(int(math.ceil(c_bw / float(us) - 1e-9)), 1)
         if u_need > cap:
             continue
-        # spines per pod: a divisor of the leaf's full uplink count (room to grow, e.g. 64 not 63), as many as
-        # fit (<= FE_MAX_SPINES), each leaf striped evenly over them
+        # spines per pod: a divisor of the leaf's full uplink count (room to grow, e.g. 64 not 63), <= FE_MAX_SPINES
         for s_pod in range(min(cap, FE_MAX_SPINES), 0, -1):
             u_c = ceil_div(u_need, s_pod) * s_pod
             if cap % s_pod == 0 and u_c <= cap and half * s_pod >= u_c and s_pod <= u_c:
                 break
         else:
             continue
-        ls = [max(s_pod, ceil_div(int(math.ceil(r_["down_gbps"] / float(us) - 1e-9)), s_pod) * s_pod) for r_ in roles]
-        # compute leaves fill compute pods (s_pod spines each); storage / service / border leaves go in a services
-        # pod whose s_svc spines (s_svc | s_pod) each serve s_pod / s_svc super-spine planes
-        cap_links = half * s_pod
-        unit = 2 if dual_homed else 1
-        pod_list: List[Dict[str, Any]] = []
-
-        def fill(rs, kind):
-            cur = None
-            for r_, l_ in rs:
-                left = r_["leaves"]
-                while left > 0:
-                    n_ = min(unit, left)
-                    if cur is None or cur["links"] + n_ * l_ > cap_links:
-                        cur = {"kind": kind, "roles": {}, "leaves": 0, "links": 0, "spines": s_pod}
-                        pod_list.append(cur)
-                    cur["roles"][r_["role"]] = cur["roles"].get(r_["role"], 0) + n_
-                    cur["leaves"] += n_
-                    cur["links"] += n_ * l_
-                    left -= n_
-        fill([(r_, l_) for r_, l_ in zip(roles, ls) if r_["role"] == "compute"], "compute")
-        svc_roles = [r_ for r_ in roles if r_["role"] != "compute"]
-        fill([(r_, l_) for r_, l_ in zip(roles, ls) if r_["role"] != "compute"], "services")
-        pods = len(pod_list)
-        full_down = max(pd["links"] for pd in pod_list if pd["kind"] == "compute") // s_pod \
-            if any(pd["kind"] == "compute" for pd in pod_list) else 1
-        ok = None
-        for per_group in range(1, half + 1):
-            if full_down % per_group:
-                continue
-            used = 0               # super-spine ports used per plane
-            for pd in pod_list:
-                if pd["kind"] == "compute":
-                    pd["spine_down"] = pd["links"] // s_pod
-                    pd["spine_up"] = ceil_div(pd["spine_down"], per_group) * per_group
-                    pd["ss_links_per_plane"] = pd["spine_up"]
-                    continue
-                # services pod: fewest spines (a divisor of s_pod) that carry its leaves non-blocking
-                for s_svc in [x for x in range(2 if s_pod > 1 else 1, s_pod + 1) if s_pod % x == 0]:
-                    m = (s_pod // s_svc) * per_group               # super-spines each services spine reaches
-                    lk = {r_["role"]: max(s_svc, ceil_div(int(math.ceil(r_["down_gbps"] / float(us) - 1e-9)), s_svc) * s_svc)
-                          for r_ in svc_roles}
-                    links_ = sum(lk[r] * c for r, c in pd["roles"].items())
-                    down = links_ // s_svc
-                    up = ceil_div(down, m) * m
-                    if down + up <= k:
-                        pd.update({"spines": s_svc, "links": links_, "spine_down": down, "spine_up": up,
-                                   "leaf_uplinks": lk, "ss_links_per_plane": up * s_svc // s_pod})
-                        break
-                else:
-                    pd["spine_up"] = None
-            if any(pd.get("spine_up") is None for pd in pod_list):
-                continue
-            used = sum(pd["ss_links_per_plane"] for pd in pod_list)
-            if used <= per_group * k:
-                ok = per_group
-                break
-        if ok is None:
+        # fully populated pods: as many leaves (whole pairs) as the spines' downlinks take
+        lp_pod = half * s_pod // u_c
+        if dual_homed and lp_pod > 1:
+            lp_pod -= lp_pod % 2
+        if lp_pod < 1:
             continue
-        per_group = ok
-        SS = s_pod * per_group
-        spines = sum(pd["spines"] for pd in pod_list)
-        L = sum(pd["links"] for pd in pod_list)
-        L_up = sum(pd["spine_up"] * pd["spines"] for pd in pod_list)
-        ups = [pd["spine_up"] for pd in pod_list]
-        svc_lk = next((pd["leaf_uplinks"] for pd in pod_list if pd["kind"] == "services"), {})
-        ls = [svc_lk.get(r_["role"], l_) for r_, l_ in zip(roles, ls)]
-        key = (spines + SS, -us)
-        if best is None or key < best[0]:
-            lp_pod = max(pd["leaves"] for pd in pod_list)
-            pod_list = [dict(pd) for pd in pod_list]
-            best = (key, us, sg, s_pod, lp_pod, pods, ls, L, spines, SS, per_group, pod_list, ups, L_up)
+        counts = []
+        left = leaves
+        while left > 0:
+            counts.append(min(lp_pod, left))
+            left -= counts[-1]
+        pods_c = len(counts)
+        sp_down = lp_pod * u_c // s_pod                 # leaf links into a spine of a full pod
+        for us_ss in fe_link_speeds(sg):                # spine -> super-spine link speed
+            try:
+                ssg = spine_group(spine, us_ss)
+            except DesignError:
+                continue
+            kss = ssg.count * ssg.split_factor(us_ss)
+            # each spine sends one link to every super-spine of its plane, as much bandwidth as comes down
+            n_ss = ceil_div(sp_down * us, us_ss)
+            if n_ss > FE_MAX_SPINES or n_ss < 1:
+                continue
+            if ceil_div(sp_down, sg.split_factor(us)) + ceil_div(n_ss, ssg.split_factor(us_ss)) > sg.count:
+                continue
+            for P in [x for x in range(1, s_pod + 1) if s_pod % x == 0]:
+                s_svc, lk = 0, {}
+                if svc_roles:
+                    for s_svc in range(P, P * 64 + 1, P):
+                        lk = {r_["role"]: links_for(r_["down_gbps"], us, s_svc) for r_ in svc_roles}
+                        if sum(lk[r_["role"]] * r_["leaves"] for r_ in svc_roles) // s_svc <= sp_down:
+                            break
+                    else:
+                        continue
+                if pods_c * (s_pod // P) + s_svc // P > kss:
+                    continue
+                spines = pods_c * s_pod + s_svc
+                SS = P * n_ss
+                key = (spines + SS, -us, P, -us_ss)
+                if best is None or key < best[0]:
+                    best = (key, us, sg, s_pod, u_c, lp_pod, counts, sp_down, us_ss, ssg, n_ss, P, s_svc, lk)
+                break                                    # fewest planes that fit
     if best is None:
         raise DesignError(f"{network}: {total_leaves} leaves exceed the 3-tier capacity of {spine.model} "
-                          f"at >= {FE_MIN_LINK}G leaf-spine links")
-    _, up_speed, sg, s_pod, lp_pod, pods, ls, L, spines, SS, per_group, pod_list, ups, L_up = best
+                          f"at >= {FE_MIN_LINK}G links with at most {FE_MAX_SPINES} super-spines per plane")
+    _, up_speed, sg, s_pod, u_c, lp_pod, counts, sp_down, ss_speed, ssg, n_ss, P, s_svc, lk = best
+    pod_list: List[Dict[str, Any]] = []
+    for c_ in counts:
+        pod_list.append({"kind": "compute", "roles": {"compute": c_}, "leaves": c_, "links": c_ * u_c,
+                         "spines": s_pod, "spine_down": c_ * u_c // s_pod, "spine_up": n_ss})
+    if s_svc:
+        rl = {r_["role"]: r_["leaves"] for r_ in svc_roles}
+        L_s = sum(lk[r] * c for r, c in rl.items())
+        pod_list.append({"kind": "services", "roles": rl, "leaves": sum(rl.values()), "links": L_s,
+                         "spines": s_svc, "spine_down": L_s // s_svc, "spine_up": n_ss, "leaf_uplinks": lk})
     for i, pd in enumerate(pod_list):
         pd["pod"] = i + 1
+    pods = len(pod_list)
+    ls = [u_c if r_["role"] == "compute" else lk[r_["role"]] for r_ in roles]
     for r_, l_ in zip(roles, ls):
         r_["uplinks"], r_["up_speed"] = l_, up_speed
+    spines = pods * 0 + sum(pd["spines"] for pd in pod_list)
+    SS = P * n_ss
+    L = sum(pd["links"] for pd in pod_list)
+    L_up = spines * n_ss
     le = switch_end(leaf, ug, up_speed, "leaf")
     se = switch_end(spine, sg, up_speed, "spine")
-    sse = switch_end(spine, sg, up_speed, "super-spine")
+    se_up = switch_end(spine, ssg, ss_speed, "spine")
+    sse = switch_end(spine, ssg, ss_speed, "super-spine")
     links.append(link_group(network, "leaf-spine", L, up_speed, le, se, fabric_media,
                             a_ports=sum(ceil_div(r_["uplinks"], le["split"]) * r_["leaves"] for r_ in roles),
                             b_ports=ceil_div(L, se["split"])))
-    links.append(link_group(network, "spine-superspine", L_up, up_speed, se, sse, fabric_media,
-                            a_ports=ceil_div(L_up, se["split"]), b_ports=ceil_div(L_up, sse["split"])))
+    links.append(link_group(network, "spine-superspine", L_up, ss_speed, se_up, sse, fabric_media,
+                            a_ports=ceil_div(L_up, se_up["split"]), b_ports=ceil_div(L_up, sse["split"])))
     if up_speed != ug.speed:
         notes.append(f"Leaf-spine links at {up_speed}G ({ug.speed}G ports broken out; never below {FE_MIN_LINK}G).")
+    per_plane = s_pod // P
+    plane_txt = "; ".join("plane %d: spines %d-%d of every compute pod%s" % (
+        p_ + 1, p_ * per_plane + 1, (p_ + 1) * per_plane,
+        (" + services spine%s %s" % ("s" if s_svc // P > 1 else "", ",".join(
+            str(p_ * (s_svc // P) + j + 1) for j in range(s_svc // P)))) if s_svc else "") for p_ in range(P))
     notes.append(f"3-tier: a 2-tier fabric would need more than {FE_MAX_SPINES} spines at >= {FE_MIN_LINK}G links. "
-                 f"{pods} pod(s) of up to {lp_pod} leaves, {s_pod} spines per pod ({spines} spines), {SS} super-spines "
-                 f"in {s_pod} planes of {per_group} ({spine.model}). Spine j of every compute pod connects to the {per_group} "
-                 f"super-spines of plane j; each spine sends up at least as many links as it receives from its leaves "
-                 f"(non-blocking), striped evenly. Pods: " +
-                 "; ".join("%s pod %d: %s, %d spines" % (pd["kind"], pd["pod"], ", ".join(
-                     "%d %s" % (v, k_) for k_, v in pd["roles"].items()), pd["spines"]) for pd in pod_list) + ".")
+                 f"{len(counts)} compute pod(s) of up to {lp_pod} leaves ({s_pod} spines each, {u_c} x {up_speed}G "
+                 f"per leaf){', a services pod of %d spine%s' % (s_svc, '' if s_svc == 1 else 's') if s_svc else ''}; {SS} super-spines in "
+                 f"{P} plane(s) of {n_ss} ({spine.model}). Every spine sends {n_ss} x {ss_speed}G up, one to each "
+                 f"super-spine of its plane = its full downlink bandwidth (non-blocking): {plane_txt}.")
     if border_leaves - service_leaves:
         notes.append(f"{border_leaves - service_leaves} border leaves ({leaf.model}) connect the fabric to the DC core / "
                      f"internet edge; their external uplinks are not in this BOM.")
@@ -692,8 +685,8 @@ def _ethernet_three_tier(network, classes, links, notes, leaf, spine, lp, leaves
             "service_leaves": service_leaves,
             "spines": spines, "superspines": SS, "tiers": 3, "leaf_model": leaf.model, "spine_model": spine.model,
             "up_per_leaf": u, "up_speed": up_speed, "achieved_oversub": round(c_bw * oversub / float(u * up_speed), 3),
-            "pods": pods, "leaves_per_pod": lp_pod, "spines_per_pod": s_pod, "superspines_per_plane": per_group,
-            "pod_plan": pod_list,
+            "pods": pods, "leaves_per_pod": lp_pod, "spines_per_pod": s_pod, "superspines_per_plane": n_ss,
+            "ss_planes": P, "ss_speed": ss_speed, "pod_plan": pod_list,
             "leaf_down_ports": lp["down_ports"], "leaf_down_ports_used_avg": round(native_need / leaves, 1),
             "classes": [{kk: v for kk, v in c.items() if not kk.startswith("_")} for c in classes],
             "links": links, "notes": notes, "collapsed": False, "leaf_uplinks": roles}

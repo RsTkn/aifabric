@@ -175,42 +175,51 @@ class BackendSizing(unittest.TestCase):
             else:
                 self.assertLessEqual(fe["spines_per_pod"], 64)
             self.assertLessEqual(fe["achieved_oversub"], 1.0)
-        # SSE-T8032 leaves (16 x 800G up) on SSE-T8164: 3-tier, 5 compute pods x 16 spines + a 2-spine services
-        # pod, 64 super-spines (16 planes x 4), all at 800G
+        # SSE-T8032 leaves (16 x 800G up) on SSE-T8164: 3-tier, 5 compute pods x 16 spines + a 1-spine services
+        # pod, one plane of 64 super-spines (64 x 400G up per spine)
         d = design(cluster={"platform": "mi450-helios", "racks": 128},
                    frontend={"leaf": "SSE-T8032", "spine": "SSE-T8164", "leaf_scope": "su"})
         fe = d["networks"]["frontend"]
         self.assertEqual((fe["tiers"], fe["pods"], fe["spines_per_pod"], fe["spines"], fe["superspines"],
-                          fe["up_per_leaf"], fe["up_speed"]), (3, 6, 16, 82, 64, 16, 800))
-        for pd in fe["pod_plan"]:
-            self.assertGreaterEqual(pd["spine_up"], pd["spine_down"])          # spine uplinks non-blocking
+                          fe["up_per_leaf"], fe["up_speed"]), (3, 6, 16, 81, 64, 16, 800))
+        for pd in fe["pod_plan"]:                                             # spine uplinks non-blocking
+            self.assertGreaterEqual(pd["spine_up"] * fe["ss_speed"], pd["spine_down"] * fe["up_speed"])
         self.assertIn("1 to each pod spine", all_svgs(d)["frontend"])
         # default Helios front-end (SSE-T8164) at 128 racks stays 2-tier: 64 spines, 64 x 400G per leaf
         fe = design(cluster={"platform": "mi450-helios", "racks": 128})["networks"]["frontend"]
         self.assertEqual((fe["tiers"], fe["spines"], fe["up_per_leaf"], fe["up_speed"]), (2, 64, 64, 400))
 
     def test_frontend_224_helios_racks_three_tier_pods(self):
-        # 224 Helios racks, leaf ports filled across the cluster: 4032 trays x 2 x 400G -> 63 leaf pairs (126
-        # leaves, 32 x 800G down / 32 x 800G up). 2 tiers would need > 64 spines, so 3-tier: 4 compute pods of
-        # 32 spines, storage / control / border leaves in a 2-spine services pod, 32 planes x 2 super-spines
-        d = design(cluster={"platform": "mi450-helios", "racks": 224}, frontend={"leaf_scope": "cluster"})
+        # 224 Helios racks: 2 tiers would need > 64 spines, so 3-tier with fully populated pods: 4 compute pods of
+        # 56 racks = 32 leaves (16 dual-homed pairs, 32 x 800G up) and 32 spines each; storage / control / border
+        # leaves in a 2-spine services pod. Super-spines in 2 planes of 64: spines 1-16 of every pod + services
+        # spine 1 -> plane 1, spines 17-32 + services spine 2 -> plane 2; each spine 64 x 400G up (non-blocking)
+        d = design(cluster={"platform": "mi450-helios", "racks": 224})
         fe = d["networks"]["frontend"]
-        self.assertEqual((fe["tiers"], fe["leaves"], fe["up_per_leaf"], fe["up_speed"]), (3, 126, 32, 800))
-        self.assertEqual([(pd["kind"], pd["spines"]) for pd in fe["pod_plan"]],
-                         [("compute", 32)] * 4 + [("services", 2)])
+        self.assertEqual((fe["tiers"], fe["leaves"], fe["up_per_leaf"], fe["up_speed"]), (3, 128, 32, 800))
+        self.assertEqual([(pd["kind"], pd["leaves"], pd["spines"]) for pd in fe["pod_plan"]],
+                         [("compute", 32, 32)] * 4 + [("services", 6, 2)])
         self.assertEqual(fe["pod_plan"][-1]["roles"], {"control": 2, "storage": 2, "border": 2})
-        self.assertEqual((fe["spines"], fe["superspines"], fe["superspines_per_plane"]), (130, 64, 2))
+        self.assertEqual((fe["spines"], fe["superspines"], fe["ss_planes"], fe["superspines_per_plane"],
+                          fe["ss_speed"]), (130, 128, 2, 64, 400))
         for pd in fe["pod_plan"]:
-            self.assertGreaterEqual(pd["spine_up"], pd["spine_down"])
-            self.assertEqual(pd["spine_up"] % (fe["superspines_per_plane"] * fe["spines_per_pod"] // pd["spines"]), 0)
-        ls = {l["tier"]: l["links"] for l in fe["links"]}
-        self.assertEqual(ls["leaf-spine"], 126 * 32 + 2 * (2 + 4 + 2))
-        self.assertGreaterEqual(ls["spine-superspine"], ls["leaf-spine"])
+            self.assertGreaterEqual(pd["spine_up"] * fe["ss_speed"], pd["spine_down"] * fe["up_speed"])
+        ls = {l["tier"]: (l["links"], l["speed"]) for l in fe["links"]}
+        self.assertEqual(ls["leaf-spine"], (128 * 32 + 2 * (2 + 4 + 2), 800))
+        self.assertEqual(ls["spine-superspine"], (130 * 64, 400))
+        self.assertIn("plane 1: spines 1-16 of every compute pod + services spine 1; plane 2: spines 17-32 of "
+                      "every compute pod + services spine 2", " ".join(fe["notes"]))
         svg = all_svgs(d)["frontend"]
-        for txt in ("Super-spine", "x64 SSE-T8164", "32 planes x 2", "Compute pod 1 \u00b7 32 spines",
+        for txt in ("Super-spine", "x128 SSE-T8164", "2 planes x 64", "Plane 1 \u00b7 SS1\u2013SS64 \u00b7 spines 1\u201316",
+                    "Plane 2 \u00b7 SS65\u2013SS128 \u00b7 spines 17\u201332", "Compute pod 1 \u00b7 32 spines \u00b7 R001\u2013R056",
                     "Services pod 5 \u00b7 2 spines", "32 x 800G per leaf \u00b7 1 to each pod spine",
                     "4 x 800G per leaf \u00b7 2 to each pod spine"):
             self.assertIn(txt, svg)
+        # leaf ports filled across the cluster: 126 leaves, the last compute pod part-filled (30 leaves)
+        fe = design(cluster={"platform": "mi450-helios", "racks": 224},
+                    frontend={"leaf_scope": "cluster"})["networks"]["frontend"]
+        self.assertEqual([pd["leaves"] for pd in fe["pod_plan"]], [32, 32, 32, 30, 6])
+        self.assertEqual((fe["spines"], fe["superspines"]), (130, 128))
 
     def test_frontend_rejects_200g_lane_switches(self):
         # Helios and Vera Rubin front-end NICs run 100G SerDes lanes: SSE-T8264S/C (200G lanes) cannot be a

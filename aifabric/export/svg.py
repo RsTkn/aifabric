@@ -523,6 +523,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         def pod_of_leaf(i):
             return next((pn for e, pn in ends if i < e), pp[-1]["pod"])
         shown_gi = [gi for gi in _pick(len(groups), 4) if gi is not None]
+        pod_racks: Dict[int, List[str]] = {}
+        for gi_, g_ in enumerate(groups):
+            for rk_ in g_["racks"]:
+                pod_racks.setdefault(pod_of_leaf(starts[gi_]), []).append(rk_["rack"])
         for it in items:
             if it["kind"] == "compute":
                 it["pod"] = pod_of_leaf(starts[groups.index(it["g"])])
@@ -549,27 +553,43 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     pod_sp: Dict[int, List[float]] = {}
     if pp:
         y_ss, y_sp = 80, 210
-        # super-spines
-        nss = n["superspines"]
-        shown = _pick(nss, 10)
+        # super-spines, in planes: spine block j of every pod (and services spine j) -> plane j
+        nss, P, nsp = n["superspines"], n.get("ss_planes") or 1, n["superspines_per_plane"]
         span = sum(i["w"] for i in items) + gap * (len(items) - 1)
-        sw = min(64.0, (Wd - 300) / float(len(shown)) - 8)
-        row_w = len(shown) * (sw + 8) - 8
-        x0 = max(160.0, 20 + (span - row_w) / 2.0)
         out.append(_t(20, y_ss + 14, "Super-spine", 13, weight="600"))
         out.append(_t(20, y_ss + 29, "x%d %s" % (nss, n["spine_model"]), 10, MUTED))
-        out.append(_t(20, y_ss + 42, "%d planes x %d" % (n["spines_per_pod"], n["superspines_per_plane"]), 10, MUTED))
-        ss_x = []
-        for k, si in enumerate(shown):
-            x = x0 + k * (sw + 8)
-            if si is None:
-                out.append(_t(x + sw / 2, y_ss + 20, "…", 16, MUTED, "middle"))
+        out.append(_t(20, y_ss + 42, "%d plane%s x %d" % (P, "" if P == 1 else "s", nsp), 10, MUTED))
+        shown_p = _pick(P, 3)
+        x_a = 160.0
+        pw = (20 + span - x_a - 30 * (len(shown_p) - 1)) / float(len(shown_p))
+        plane_x: Dict[int, List[float]] = {}
+        per_plane = n["spines_per_pod"] // P
+        for kp, pi in enumerate(shown_p):
+            px = x_a + kp * (pw + 30)
+            if pi is None:
+                out.append(_t(px + pw / 2, y_ss + 22, "…", 16, MUTED, "middle"))
                 continue
-            out.append(_r(x, y_ss, sw, 28, FILL, "#0f172a", 1.5, 5))
-            out.append(_t(x + sw / 2, y_ss + 18, "SS%d" % (si + 1), 10, INK, "middle"))
-            ss_x.append(x + sw / 2)
-        out.append(_t(Wd - 20, y_ss - 8, "Spine j of every pod -> the %d super-spines of plane j; spine uplinks = "
-                      "spine downlinks (non-blocking)" % n["superspines_per_plane"], 10, MUTED, "end"))
+            out.append(_r(px, y_ss - 22, pw, 58, "#0f172a", "#0f172a", 1.2, 8, op=0.05))
+            out.append(_t(px + 8, y_ss - 9, "Plane %d · SS%d–SS%d · spines %d–%d of every pod" % (
+                pi + 1, pi * nsp + 1, (pi + 1) * nsp, pi * per_plane + 1, (pi + 1) * per_plane), 10, "#0f172a",
+                weight="700"))
+            sh = _pick(nsp, 6)
+            bw_ = min(56.0, (pw - 16) / float(len(sh)) - 6)
+            rw_ = len(sh) * (bw_ + 6) - 6
+            bx0 = px + (pw - rw_) / 2.0
+            xs = []
+            for kk, si in enumerate(sh):
+                bx = bx0 + kk * (bw_ + 6)
+                if si is None:
+                    out.append(_t(bx + bw_ / 2, y_ss + 20, "…", 14, MUTED, "middle"))
+                    continue
+                out.append(_r(bx, y_ss + 2, bw_, 26, FILL, "#0f172a", 1.4, 5))
+                out.append(_t(bx + bw_ / 2, y_ss + 19, "SS%d" % (pi * nsp + si + 1), 9, INK, "middle"))
+                xs.append(bx + bw_ / 2)
+            plane_x[pi] = xs
+        out.append(_t(Wd - 20, y_ss - 30, "Each spine: %d x %s up, one to every super-spine of its plane "
+                      "(= its downlink bandwidth, non-blocking)" % (nsp, _gs(n.get("ss_speed") or n["up_speed"])),
+                      10, MUTED, "end"))
         # pod bands over the leaves of each pod
         out.append(_t(20, y_sp - 26, "Spine", 13, weight="600"))
         out.append(_t(20, y_sp - 11, "x%d %s in %d pods" % (n["spines"], n["spine_model"], n["pods"]), 10, MUTED))
@@ -593,8 +613,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             pd = next(q for q in pp if q["pod"] == key)
             col = SPINE_C if pd["kind"] == "compute" else SVC_C
             out.append(_r(xa, y_sp - 4, xb - xa, 54, col, col, 1.2, 8, op=0.06))
-            out.append(_t(xa + 8, y_sp + 8, "%s pod %d · %d spines" % (
-                "Compute" if pd["kind"] == "compute" else "Services", pd["pod"], pd["spines"]), 10, col, weight="700"))
+            rr = pod_racks.get(pd["pod"]) if pd["kind"] == "compute" else None
+            out.append(_t(xa + 8, y_sp + 8, "%s pod %d · %d spines%s" % (
+                "Compute" if pd["kind"] == "compute" else "Services", pd["pod"], pd["spines"],
+                (" · %s–%s" % (rr[0], rr[-1])) if rr else ""), 10, col, weight="700"))
             out.append(_t(xb - 8, y_sp + 47, "%d down / %d up per spine" % (pd["spine_down"], pd["spine_up"]),
                           8, MUTED, "end"))
             ns_ = pd["spines"]
@@ -611,12 +633,17 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 out.append(_r(bx, y_sp + 16, bw_, 24, FILL, col, 1.4, 4))
                 out.append(_t(bx + bw_ / 2, y_sp + 32, "S%d" % (si + 1), 9, INK, "middle"))
                 xs.append(bx + bw_ / 2)
-                for sx in (ss_x[:1] + ss_x[-1:] if len(ss_x) > 2 else ss_x):
+                if pd["kind"] == "compute":
+                    plane = min(si // max(pd["spines"] // P, 1), P - 1)
+                else:
+                    plane = min(si // max(pd["spines"] // P, 1), P - 1)
+                tg = plane_x.get(plane) or []
+                for sx in (tg[:1] + tg[-1:] if len(tg) > 2 else tg):
                     lines.append(_l(bx + bw_ / 2, y_sp - 4, sx, y_ss + 28, "#94a3b8", 0.7, 0.7))
             pod_sp[key] = xs
         out.append(_t(20, y_sp + 70, "\u2191 spine -> super-spine links: %d x %s" % (
-            sum(l["links"] for l in n["links"] if l["tier"] == "spine-superspine"), _gs(n["up_speed"])),
-            9, MUTED))
+            sum(l["links"] for l in n["links"] if l["tier"] == "spine-superspine"),
+            _gs(n.get("ss_speed") or n["up_speed"])), 9, MUTED))
         sp_x = []
         y_sp_bot = y_sp + 40
     elif n.get("spines"):

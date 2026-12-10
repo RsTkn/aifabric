@@ -292,13 +292,19 @@ Front-end and storage fabrics use **100G-SerDes switches only** (SSE-T8164, SSE-
 front-end NIC (BlueField-3/4, Pensando Salina) runs 100G lanes, so the 200G-lane TH6 SSE-T8264S / SSE-T8264C is
 rejected as a front-end or storage leaf or spine. They size every leaf's uplinks 1:1 with its own load. Leaf-spine links run at the
 native uplink speed or a breakout of it, **never below 400G**. A 2-tier fabric has **at most 64 spines**; when the
-leaves do not fit on that, it grows to 3 tiers, using the link speed that needs the fewest switches:
-compute leaf pairs fill **compute pods** (spines per pod = a divisor of the leaf's uplinks, at most 64), and the
-storage, control and border leaves sit in a **services pod** with fewer spines. Spine j of every compute pod
-connects to the super-spines of plane j; each spine sends up at least as many links as come down from its
-leaves (non-blocking), striped evenly over its super-spines. The front-end diagram draws the super-spines, the
-pods and their spines. Example: 224 Helios racks, cluster-wide leaves: 126 leaves, 4 pods x 32 spines + 2
-services spines, 64 super-spines, all 800G.
+leaves do not fit on that, it grows to 3 tiers:
+
+- **Fully populated pods.** Compute leaf pairs fill pods of as many leaves as the pod spines have downlinks
+  (spines per pod = the leaf's uplink count, at most 64). Storage, control and border leaves sit in a
+  **services pod** with one spine per super-spine plane.
+- **Super-spine planes.** Every spine sends one link to every super-spine of its plane, carrying its full
+  downlink bandwidth (non-blocking); a plane has at most 64 super-spines. The pod spines are split into
+  contiguous blocks, one per plane (spines 1-16 -> plane 1, 17-32 -> plane 2), and services spine j joins
+  plane j. The fewest planes whose super-spine ports fit every pod are used.
+- Example, 224 Helios racks (SSE-T8164): 4 compute pods of 56 racks, 32 leaves (32 x 800G up) and 32 spines
+  each, a 2-spine services pod, 2 planes x 64 super-spines; each spine 32 x 800G down, 64 x 400G up.
+
+The front-end diagram draws the super-spine planes, the pods (with their racks) and their spines.
 
 Reference points (all 2-tier, lane-compatible):
 
