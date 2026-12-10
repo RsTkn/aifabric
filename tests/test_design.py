@@ -211,7 +211,7 @@ class BackendSizing(unittest.TestCase):
                       "every compute pod + services spine 2", " ".join(fe["notes"]))
         svg = all_svgs(d)["frontend"]
         for txt in ("Super-spine", "x128 SSE-T8164", "2 planes x 64", "Plane 1 \u00b7 SS1\u2013SS64 \u00b7 spines 1\u201316",
-                    "Plane 2 \u00b7 SS65\u2013SS128 \u00b7 spines 17\u201332", "Compute pod 1 \u00b7 32 spines \u00b7 R001\u2013R056",
+                    "Plane 2 \u00b7 SS1\u2013SS64 \u00b7 spines 17\u201332", "Compute pod 1 \u00b7 32 spines \u00b7 R001\u2013R056",
                     "Services pod 5 \u00b7 2 spines", "32 x 800G per leaf \u00b7 1 to each pod spine",
                     "4 x 800G per leaf \u00b7 2 to each pod spine",
                     # leaf layer drawn per 7-rack SU with its 2 leaf pairs; a rack split over both pairs says so

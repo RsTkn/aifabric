@@ -588,8 +588,8 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 out.append(_t(px + pw / 2, y_ss + 22, "…", 16, MUTED, "middle"))
                 continue
             out.append(_r(px, y_ss - 22, pw, 58, "#0f172a", "#0f172a", 1.2, 8, op=0.05))
-            out.append(_t(px + 8, y_ss - 9, "Plane %d · SS%d–SS%d · spines %d–%d of every pod" % (
-                pi + 1, pi * nsp + 1, (pi + 1) * nsp, pi * per_plane + 1, (pi + 1) * per_plane), 10, "#0f172a",
+            out.append(_t(px + 8, y_ss - 9, "Plane %d · SS1–SS%d · spines %d–%d of every pod" % (
+                pi + 1, nsp, pi * per_plane + 1, (pi + 1) * per_plane), 10, "#0f172a",
                 weight="700"))
             sh = _pick(nsp, 6)
             bw_ = min(56.0, (pw - 16) / float(len(sh)) - 6)
@@ -602,7 +602,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                     out.append(_t(bx + bw_ / 2, y_ss + 20, "…", 14, MUTED, "middle"))
                     continue
                 out.append(_r(bx, y_ss + 2, bw_, 26, FILL, "#0f172a", 1.4, 5))
-                out.append(_t(bx + bw_ / 2, y_ss + 19, "SS%d" % (pi * nsp + si + 1), 9, INK, "middle"))
+                out.append(_t(bx + bw_ / 2, y_ss + 19, "SS%d" % (si + 1), 9, INK, "middle"))
                 xs.append(bx + bw_ / 2)
             plane_x[pi] = xs
         out.append(_t(Wd - 20, y_ss - 30, "Each spine: %d x %s up, one to every super-spine of its plane "
