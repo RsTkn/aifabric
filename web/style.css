@@ -28,7 +28,7 @@ input[type=checkbox] { width: auto; margin: 0; }
 .card .k { color: var(--muted); font-size: 12px; }
 .card.bad { border-color: var(--bad); background: var(--badbg); }
 .card.ok .v { color: var(--ok); }
-.byrole { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
+.byrole { margin-top: 10px; overflow: auto; }
 .byrole table { font-size: 12.5px; }
 .byrole td { padding: 6px 10px; }
 .byrole th { position: static; }
