@@ -449,12 +449,27 @@ class Multiplane(unittest.TestCase):
         self.assertFalse(th6["SSE-T8264C"]["compatible"])              # CX-8 100G lanes vs CPO 200G lanes
 
     def test_large_vera_rubin_two_tiers_on_cpo(self):
-        d = design(cluster={"platform": "vr-nvl144", "racks": 512},
+        # 448 racks: the largest Vera Rubin cluster that stays 2-tier with 8 planes of <= 64 spines
+        d = design(cluster={"platform": "vr-nvl144", "racks": 448},
                    backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
         be = d["networks"]["backend"]
         self.assertEqual(be["plane"]["tiers"], 2)
         self.assertGreater(be["planes"], 1)
         self.assertTrue(d["summary"]["checks_passed"], d["checks"])
+
+    def test_helios_vera_rubin_8_planes_above_224_racks(self):
+        # auto: up to 224 racks 4 planes of 64 spines; above, 8 planes (64 spines each up to 448 racks, then
+        # 3-tier pods) — never 4 planes of 128 spines unless 4 planes are asked for
+        for plat in ("mi450-helios", "vr-nvl144"):
+            for racks, planes, tiers in ((224, 4, 2), (225, 8, 2), (448, 8, 2), (512, 8, 3)):
+                be = design(cluster={"platform": plat, "racks": racks})["networks"]["backend"]
+                self.assertEqual((be["planes"], be["plane"]["tiers"]), (planes, tiers), (plat, racks))
+                if tiers == 2:
+                    self.assertLessEqual(be["plane"]["spines"], 64, (plat, racks))
+            be = design(cluster={"platform": plat, "racks": 256}, backend={"planes": 4})["networks"]["backend"]
+            self.assertEqual((be["planes"], be["plane"]["tiers"], be["plane"]["spines"]), (4, 2, 128))
+        be = design(cluster={"platform": "mi450-helios", "racks": 256})["networks"]["backend"]
+        self.assertIn("8 planes above 224 racks", be["notes"][0])
 
     def test_auto_never_picks_rail_only_planes(self):
         d = design(cluster={"platform": "hgx-h100", "gpus": 1024})

@@ -379,9 +379,12 @@ def backend_options(cfg, cat, cl) -> List[Dict[str, Any]]:
     return out
 
 
-def _rank(o):
-    # ties on switches/optics: fewer planes, then fewer fibers/harnesses (e.g. 2x800G uplinks beat 4x400G)
-    return (0 if o["compatible"] else 1, o["tiers"], o["switches"], o["optics"], o["planes"], o["fibers"])
+def _rank(o, max_spines=0):
+    # ties on switches/optics: fewer planes, then fewer fibers/harnesses (e.g. 2x800G uplinks beat 4x400G).
+    # max_spines (platform auto_max_spines, planes: auto): a 2-tier plane above it ranks last, e.g. Helios / Vera
+    # Rubin above 224 racks go to 8 planes of 64 spines, not 4 planes of 128; an explicit plane count may need more
+    wide = 1 if max_spines and o["tiers"] == 2 and o["plane"]["spines"] > max_spines else 0
+    return (0 if o["compatible"] else 1, wide, o["tiers"], o["switches"], o["optics"], o["planes"], o["fibers"])
 
 
 BACKEND_FAMILIES = ["SSE-T8164", "SSE-T8264S", "SSE-T8264C"]
@@ -403,7 +406,8 @@ def switch_comparison(cfg, cat, cl, chosen) -> List[Dict[str, Any]]:
                 ok = [o for o in ok if o["planes"] == int(want)]
             if not ok:
                 raise DesignError("no valid plane option")
-            b = sorted(ok, key=_rank)[0]
+            ms = int(cl["platform"].get("auto_max_spines") or 0) if str(want).lower() == "auto" else 0
+            b = sorted(ok, key=lambda o: _rank(o, ms))[0]
             row.update({"planes": b["planes"], "mode": b["mode"], "uplinks": b["uplinks"], "tiers": b["tiers"],
                         "switches": b["switches"], "rack_units": b["switches"] * sw.ru, "optics": b["optics"],
                         "fibers": b["fibers"], "max_gpus_2tier": b["max_gpus_2tier"],
@@ -423,6 +427,7 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
     opts = backend_options(cfg, cat, cl)
     ok = [o for o in opts if "error" not in o]
     want = b.get("planes", "auto")
+    auto_rule = None
     if str(want).lower() != "auto":
         want = int(want)
         cand = [o for o in ok if o["planes"] == want]
@@ -439,7 +444,16 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
         cand = ok
         if not cand:
             raise DesignError("Back-end: no valid design. " + "; ".join(o["error"] for o in opts))
-    best = sorted(cand, key=_rank)[0]
+        # platform rule, e.g. Helios / Vera Rubin: more than 224 racks -> 8 planes (when an 8-plane design exists)
+        for rule in sorted(p.get("auto_planes") or [], key=lambda r_: -int(r_["above_racks"])):
+            if cl["racks"] > int(rule["above_racks"]):
+                c8 = [o for o in ok if o["planes"] == int(rule["planes"])]
+                if c8:
+                    cand = c8
+                    auto_rule = rule
+                break
+    max_sp = int(p.get("auto_max_spines") or 0) if auto_rule is not None or str(want).lower() == "auto" else 0
+    best = sorted(cand, key=lambda o: _rank(o, max_sp))[0]
     for o in ok:
         o["selected"] = o is best
     plane, P = best["plane"], best["planes"]
@@ -468,8 +482,11 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
             notes.insert(1, "WARNING: with %.2g NIC(s) per GPU and %d planes, a GPU is not in every plane — GPUs in "
                             "different planes reach each other only through the scale-up domain (rail-only/PXN)." % (npg, P))
     if str(b.get("planes", "auto")).lower() == "auto":
-        notes.insert(0, "Plane count chosen automatically (fewest tiers, then fewest switches, then optics) "
-                        "from %d valid options — see Plane options." % len(ok))
+        notes.insert(0, "Plane count chosen automatically (%s%sfewest tiers, then fewest switches, then optics) "
+                        "from %d valid options — see Plane options." % (
+                            ("%d planes above %d racks for %s; " % (int(auto_rule["planes"]), int(auto_rule["above_racks"]),
+                                                                   p["name"])) if auto_rule else "",
+                            ("at most %d spines per plane; " % max_sp) if max_sp else "", len(ok)))
     # slim the option list for output (drop per-option plane internals)
     summary_opts = []
     for o in opts:

@@ -286,6 +286,10 @@ downlinks, e.g. 7-rack SUs with 126 of 128 x 400G used) keeps the **whole uplink
 the Supermicro Helios reference. The spine count is the fewest that divides the uplink count, so every leaf has
 equal links to every spine.
 
+With `planes: auto`, Helios and Vera Rubin keep every back-end plane at **64 spines or fewer**: up to 224 racks
+4 planes, above 224 racks **8 planes** (2-tier up to 448 racks, then 3-tier pods). Asking for 4 planes explicitly
+still gives 4 planes of 128 spines when the cluster needs it.
+
 Every run lists the **plane options** it considered: tiers, switches, optics, max GPUs at 2 tiers, and lane compatibility.
 It also prints a **switch comparison** of the best design on SSE-T8164 vs SSE-T8264S vs SSE-T8264C.
 Front-end and storage fabrics use **100G-SerDes switches only** (SSE-T8164, SSE-T8196, SSE-T8032): every

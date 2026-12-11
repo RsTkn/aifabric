@@ -21,6 +21,10 @@
 #                  port, 8 planes -> 4 per port). Designs with any other plane count are rejected. B300 and GB300: 2/4,
 #                  Vera Rubin NVL144 and Helios: 2/4/8.
 #   model          typical NIC (informational)
+# auto_planes      optional: [{above_racks: N, planes: P}] -> with planes: auto, more than N racks use P planes
+#                  (Helios / Vera Rubin: 8 planes above 224 racks, keeping every plane at <= 64 spines)
+# auto_max_spines  optional: with planes: auto, a 2-tier plane needing more spines than this ranks last
+#                  (more planes or 3 tiers instead); an explicitly chosen plane count may exceed it
 # default_backend  leaf/spine used when the design input does not name them
 # oob_ports_per_node  1G RJ45 management ports per node (BMC, DPU OOB ...)
 # oob_ports_per_rack  extra 1G ports per compute rack (PDUs, power shelves, CDU, NVLink/UALink trays ...)
@@ -129,6 +133,8 @@ platforms:
     backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], nic_groups: 2, plane_options: [2, 4, 8], model: "ConnectX-9 SuperNIC 800G (2 per GPU on one 1.6T OSFP)"}
     frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "BlueField-4 front-end (verify)"}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
+    auto_planes: [{above_racks: 224, planes: 8}]
+    auto_max_spines: 64
     oob_ports_per_node: 2
     oob_ports_per_rack: 20
     scale_up: "NVLink 6 across in-rack NVLink switch trays (not in network BOM)"
@@ -189,6 +195,8 @@ platforms:
     backend_nic: {count: 8, speed: 800, ports_per_cage: 2, cage: OSFP, lane_gbps: 200, lane_options: [200], plane_options: [2, 4, 8], nic_groups: 2, cage_map: paired, model: "Pensando Vulcano 800G x2 (2 x 800G on one 1.6T OSFP)",
                   variants: [{count: 12, nic_groups: 3, plane_options: [3, 6, 12], model: "Pensando Vulcano 800G x3 (2 x 800G on one 1.6T OSFP)"}]}
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
+    auto_planes: [{above_racks: 224, planes: 8}]
+    auto_max_spines: 64
     # Salina DPU per tray: 2 x 400G (OSFP112) north/south, dual-homed — port 1 -> leaf A, port 2 -> leaf B of a leaf pair
     frontend_nic: {count: 2, speed: 400, cage: OSFP, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (OSFP112)"}
     oob_ports_per_node: 1
