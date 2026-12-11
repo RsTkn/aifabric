@@ -218,7 +218,9 @@ class BackendSizing(unittest.TestCase):
                     "4 x 800G per leaf \u00b7 2 to each pod spine",
                     # leaf layer drawn per 7-rack SU with its 2 leaf pairs; a rack split over both pairs says so
                     "SU 1 \u00b7 R001\u2013R007 \u00b7 7 racks \u00b7 2 leaf pairs", "LP01 A", "LP02 B",
-                    "to LP01+LP02", "29 more SUs", "SU 32 \u00b7 R218\u2013R224"):
+                    "to LP01+LP02", "SU 32 \u00b7 R218\u2013R224",
+                    # grouped by compute pod: 8 x 7-rack SUs per 56-rack pod, pods 1, 2 and 4 drawn
+                    "Compute pod 1 \u00b7 SU 1\u20138 (8 SUs) \u00b7 R001\u2013R056", "6 more SUs", "1 more pod"):
             self.assertIn(txt, svg)
         # leaf ports filled across the cluster: 126 leaves, the last compute pod part-filled (30 leaves)
         fe = design(cluster={"platform": "mi450-helios", "racks": 224},
@@ -1093,6 +1095,26 @@ class FrontendDesignChoice(unittest.TestCase):
         self.assertNotIn("design_choice", d["networks"]["frontend"])
         d = design(cluster={"platform": "mi450-helios", "racks": 140}, backend={"planes": 4})
         self.assertNotIn("design_choice", d["networks"]["frontend"])
+
+
+class FrontendPodDiagram(unittest.TestCase):
+    def test_su_layer_grouped_by_compute_pod(self):
+        # 336 Helios racks: 24 x 14-rack SUs in 6 compute pods of 56 racks; the leaf layer shows pods 1, 2 and 6,
+        # each framed with its SU / rack range and its first and last SU
+        d = design(cluster={"platform": "mi450-helios", "racks": 336})
+        self.assertEqual(len([p for p in d["networks"]["frontend"]["pod_plan"] if p["kind"] == "compute"]), 6)
+        svg = all_svgs(d)["frontend"]
+        for txt in ("Compute pod 1 \u00b7 SU 1\u20134 (4 SUs) \u00b7 R001\u2013R056 \u00b7 56 racks",
+                    "Compute pod 2 \u00b7 SU 5\u20138 (4 SUs) \u00b7 R057\u2013R112",
+                    "Compute pod 6 \u00b7 SU 21\u201324 (4 SUs) \u00b7 R281\u2013R336",
+                    "SU 4 \u00b7 R043\u2013R056", "SU 5 \u00b7 R057\u2013R070", "2 more SUs", "in pod 1",
+                    "3 more pods"):
+            self.assertIn(txt, svg)
+        self.assertNotIn("21 more SUs", svg)
+
+    def test_single_pod_has_no_pod_frames(self):
+        svg = all_svgs(design(cluster={"platform": "mi450-helios", "racks": 96}))["frontend"]
+        self.assertNotIn("Compute pod 1 \u00b7", svg)
 
 
 class ExportNames(unittest.TestCase):

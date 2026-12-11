@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import OrderedDict
 from typing import Any, Dict, List, Tuple
 from xml.sax.saxutils import escape
 
@@ -500,14 +501,21 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             units[-1].append(gi)
         else:
             units.append([gi])
-    pick_u = _pick(len(units), 3 if su_mode else 4)
-    shown_u = [u for u in pick_u if u is not None]
-    for ui in pick_u:
-        if ui is None:
-            items.append({"kind": "gap", "w": 70, "more": len(units) - len(shown_u),
-                          "what": "SUs" if su_mode else "", "hidden": [gi for u in range(shown_u[-2] + 1, shown_u[-1])
-                                                                       for gi in units[u]]})
-            continue
+    pp = n.get("pod_plan") or []
+    # compute groups fill the compute pods in order (leaf index -> pod)
+    starts, acc = [], 0
+    for g in groups:
+        starts.append(acc)
+        acc += g["leaves"]
+    ends, acc = [], 0
+    for pd in pp:
+        acc += pd["roles"].get("compute", 0)
+        ends.append((acc, pd["pod"]))
+
+    def pod_of_leaf(i):
+        return next((pn for e, pn in ends if i < e), pp[-1]["pod"])
+
+    def unit_item(ui):
         gs = [groups[i] for i in units[ui]]
         rs: List[Dict[str, Any]] = []
         for k_, g in enumerate(gs):
@@ -518,8 +526,43 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 else:
                     rs.append({"rack": rk["rack"], "nodes": rk["nodes"], "pairs": [k_]})
         nr = len(rs)
-        items.append({"kind": "compute", "g": gs[0], "gs": gs, "gis": units[ui], "racks": rs, "su": gs[0].get("su")
-                      if su_mode else None, "w": max(200, min(nr, 8) * 50 + 40, len(gs) * 180)})
+        return {"kind": "compute", "g": gs[0], "gs": gs, "gis": units[ui], "racks": rs, "su": gs[0].get("su")
+                if su_mode else None, "w": max(200, min(nr, 8) * 50 + 40, len(gs) * 180)}
+
+    def gap_item(uis, more, what, pod=None):
+        it = {"kind": "gap", "w": 70, "more": more, "what": what, "hidden": [gi for u in uis for gi in units[u]]}
+        if pod is not None:
+            it["pod"] = it["in_pod"] = pod
+        return it
+    # several compute pods: the leaf layer is drawn pod by pod (first, second, ..., last pod), each pod with its
+    # first and last SU (or leaf pair) inside a pod frame, so pod boundaries show at the SU / rack level too
+    pod_units: "OrderedDict[int, List[int]]" = OrderedDict()
+    if len([pd for pd in pp if pd["kind"] == "compute"]) > 1:
+        for ui, u in enumerate(units):
+            pod_units.setdefault(pod_of_leaf(starts[u[0]]), []).append(ui)
+    pod_frames = len(pod_units) > 1
+    unit_word = "SUs" if su_mode else ("leaf pairs" if dual else "leaves")
+    if pod_frames:
+        pk = list(pod_units)
+        pick_p = _pick(len(pk), 3)
+        shown_p = [q for q in pick_p if q is not None]
+        for pi in pick_p:
+            if pi is None:
+                hid = [ui for q in pk[shown_p[-2] + 1:shown_p[-1]] for ui in pod_units[q]]
+                items.append(gap_item(hid, len(pk) - len(shown_p), "pods"))
+                continue
+            us = pod_units[pk[pi]]
+            for k in _pick(len(us), 2):
+                items.append(gap_item(us[1:-1], len(us) - 2, unit_word, pk[pi]) if k is None else unit_item(us[k]))
+    else:
+        pick_u = _pick(len(units), 3 if su_mode else 4)
+        shown_u = [u for u in pick_u if u is not None]
+        for ui in pick_u:
+            if ui is None:
+                items.append(gap_item(range(shown_u[-2] + 1, shown_u[-1]), len(units) - len(shown_u),
+                                      "SUs" if su_mode else ""))
+                continue
+            items.append(unit_item(ui))
     storage = [c for c in n["classes"][1:] if "storage" in c["name"].lower()]
     other = [c for c in n["classes"][1:] if c not in storage]
     for name, k in svc.items():
@@ -528,25 +571,17 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                       "eps": ", ".join("%d %s" % (c["count"], c["name"].lower()) for c in eps) or name})
     if border:
         items.append({"kind": "border", "leaves": border, "w": 170})
-    gap = 18
-    pp = n.get("pod_plan") or []
+    gap = 34 if pod_frames else 18      # room between pod frames
+    pod_racks: Dict[int, List[str]] = {}
+    pod_sus: Dict[int, List[int]] = {}
     if pp:
-        # compute groups fill the compute pods in order; service / border pairs sit in the services pod
-        ends, acc = [], 0
-        for pd in pp:
-            acc += pd["roles"].get("compute", 0)
-            ends.append((acc, pd["pod"]))
-        starts, acc = [], 0
-        for g in groups:
-            starts.append(acc)
-            acc += g["leaves"]
-
-        def pod_of_leaf(i):
-            return next((pn for e, pn in ends if i < e), pp[-1]["pod"])
-        pod_racks: Dict[int, List[str]] = {}
+        # service / border pairs sit in the services pod
         for gi_, g_ in enumerate(groups):
+            pn_ = pod_of_leaf(starts[gi_])
             for rk_ in g_["racks"]:
-                pod_racks.setdefault(pod_of_leaf(starts[gi_]), []).append(rk_["rack"])
+                pod_racks.setdefault(pn_, []).append(rk_["rack"])
+            if g_.get("su") and g_["su"] not in pod_sus.get(pn_, []):
+                pod_sus.setdefault(pn_, []).append(g_["su"])
         for it in items:
             if it["kind"] == "compute":
                 it["pod"] = pod_of_leaf(starts[it["gis"][0]])
@@ -614,7 +649,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         segs: List[List[Any]] = []
         x = 20.0
         for it in items:
-            key = it.get("pod") if it["kind"] != "gap" else ("gap",)
+            key = it.get("pod") if (it["kind"] != "gap" or it.get("in_pod")) else ("gap",)
             if segs and segs[-1][0] == key:
                 segs[-1][2] = x + it["w"]
             else:
@@ -700,16 +735,40 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     if not pp:
         y_sp_bot = y_sp + 28
     # ---- leaf layer + racks
-    y_lf = y_sp + 120
+    y_lf = y_sp + (150 if pod_frames else 120)
     lf_h = 30
     y_rk = y_lf + 120
+    if pod_frames:
+        # one frame per compute pod around its SUs / leaf pairs and racks
+        frames: List[List[Any]] = []
+        x = 20.0
+        for it in items:
+            q = it.get("pod") if (it["kind"] == "compute" or it.get("in_pod")) else None
+            if q is not None and frames and frames[-1][0] == q:
+                frames[-1][2] = x + it["w"]
+            elif q is not None:
+                frames.append([q, x, x + it["w"]])
+            x += it["w"] + gap
+        for q, xa, xb in frames:
+            out.append(_r(xa - 7, y_lf - 66, xb - xa + 14, y_rk + 146 - (y_lf - 66), SPINE_C, SPINE_C, 1.4, 10,
+                          dash="6 4", op=0.035))
+            rr, su_ = pod_racks.get(q) or [], pod_sus.get(q) or []
+            out.append(_t(xa + 2, y_lf - 50, "Compute pod %d%s%s" % (
+                q, (" · SU %d–%d (%d SUs)" % (su_[0], su_[-1], len(su_))) if len(su_) > 1 else
+                (" · SU %d" % su_[0]) if su_ else "",
+                (" · %s–%s · %d racks" % (rr[0], rr[-1], len(set(rr)))) if rr else ""), 11, SPINE_C, weight="700"))
     x = 20.0
     for it in items:
         w = it["w"]
         if it["kind"] == "gap":
             out.append(_t(x + w / 2, y_lf + 20, "…", 24, MUTED, "middle"))
-            out.append(_t(x + w / 2, y_lf + 40, "%d more%s" % (it["more"], (" " + it["what"]) if it.get("what") else ""),
+            what_ = it.get("what") or ""
+            if it["more"] == 1 and what_.endswith("s"):
+                what_ = what_[:-1]                      # 1 more pod / SU / leaf pair
+            out.append(_t(x + w / 2, y_lf + 40, "%d more%s" % (it["more"], (" " + what_) if what_ else ""),
                           9, MUTED, "middle"))
+            if it.get("in_pod"):
+                out.append(_t(x + w / 2, y_lf + 52, "in pod %d" % it["in_pod"], 9, MUTED, "middle"))
             out.append(_t(x + w / 2, y_rk + 20, "…", 24, MUTED, "middle"))
             x += w + gap
             continue
@@ -852,7 +911,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         x += w + gap
 
     # ---- legend
-    y_lg = y_rk + 150
+    y_lg = y_rk + (166 if pod_frames else 150)
     legend = []
     if dual:
         legend.append((PORT_A, "Port 1 -> leaf A"))
