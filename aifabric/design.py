@@ -33,12 +33,12 @@ DEFAULTS: Dict[str, Any] = {
                 "nic_media": "dr", "fabric_media": "dr", "speed": None, "optics_style": "2xdr4"},
     # scalable unit: align = rack (round SU down to whole racks) | node; racks_per_su forces a size
     "su": {"align": "rack", "racks_per_su": None},
-    # leaf_scope: cluster (pack endpoints onto the fewest leaves) | su (front-end leaves per back-end SU, racked
-    #   with the SU's back-end leaves) | auto (su for rack-scale SUs of 7+ racks, else cluster). service_leaves: shared (storage / control nodes on compute leaves) |
+    # leaf_scope: su (default: back-end SU based — front-end leaves per back-end SU, racked with the SU's back-end
+    #   leaves) | cluster (port optimized — pack endpoints onto the fewest leaves). service_leaves: shared (storage / control nodes on compute leaves) |
     #   dedicated (their own leaf pairs). edge_routers: external routers on the border leaves (links in the BOM).
     "frontend": {"enabled": True, "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
                  "dual_homed": True, "nic_media": "dr", "fabric_media": "dr", "border_leaves": 2,
-                 "leaf_scope": "cluster", "service_leaves": "shared", "edge_routers": 0,
+                 "leaf_scope": "su", "service_leaves": "shared", "edge_routers": 0,
                  "edge_links_per_border": 1, "edge_speed": 400,
                  "extra_endpoints": [
                      {"name": "Head / login / service nodes", "count": 4, "ports": 2, "speed": 200,
@@ -444,15 +444,24 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
         cand = ok
         if not cand:
             raise DesignError("Back-end: no valid design. " + "; ".join(o["error"] for o in opts))
-        # platform rule, e.g. Helios / Vera Rubin: more than 224 racks -> 8 planes (when an 8-plane design exists)
-        for rule in sorted(p.get("auto_planes") or [], key=lambda r_: -int(r_["above_racks"])):
-            if cl["racks"] > int(rule["above_racks"]):
-                c8 = [o for o in ok if o["planes"] == int(rule["planes"])]
-                if c8:
-                    cand = c8
-                    auto_rule = rule
-                break
-    max_sp = int(p.get("auto_max_spines") or 0) if auto_rule is not None or str(want).lower() == "auto" else 0
+        # platform rules, e.g. Helios / Vera Rubin: up to 96 racks -> 2 planes (3-rack SUs); more than 224 racks
+        # -> 8 planes (when a design with that plane count exists)
+        rules = p.get("auto_planes") or []
+        hit = next((r_ for r_ in sorted((r_ for r_ in rules if "up_to_racks" in r_), key=lambda r_: int(r_["up_to_racks"]))
+                    if cl["racks"] <= int(r_["up_to_racks"])), None)
+        if hit is None:
+            hit = next((r_ for r_ in sorted((r_ for r_ in rules if "above_racks" in r_),
+                                            key=lambda r_: -int(r_["above_racks"]))
+                        if cl["racks"] > int(r_["above_racks"])), None)
+        if hit is not None:
+            cp = [o for o in ok if o["planes"] == int(hit["planes"])]
+            if cp:
+                cand = cp
+                auto_rule = hit
+    # the spine cap steers the free auto choice only; a small-cluster rule (up_to_racks) keeps its plane count 2-tier
+    max_sp = int(p.get("auto_max_spines") or 0) if str(want).lower() == "auto" else 0
+    if auto_rule is not None and "up_to_racks" in auto_rule:
+        max_sp = 0
     best = sorted(cand, key=lambda o: _rank(o, max_sp))[0]
     for o in ok:
         o["selected"] = o is best
@@ -484,8 +493,10 @@ def design_backend(cfg, cat, cl) -> Dict[str, Any]:
     if str(b.get("planes", "auto")).lower() == "auto":
         notes.insert(0, "Plane count chosen automatically (%s%sfewest tiers, then fewest switches, then optics) "
                         "from %d valid options — see Plane options." % (
-                            ("%d planes above %d racks for %s; " % (int(auto_rule["planes"]), int(auto_rule["above_racks"]),
-                                                                   p["name"])) if auto_rule else "",
+                            ("%d planes %s %d racks for %s; " % (
+                                int(auto_rule["planes"]), "up to" if "up_to_racks" in auto_rule else "above",
+                                int(auto_rule.get("up_to_racks", auto_rule.get("above_racks"))), p["name"]))
+                            if auto_rule else "",
                             ("at most %d spines per plane; " % max_sp) if max_sp else "", len(ok)))
     # slim the option list for output (drop per-option plane internals)
     summary_opts = []
@@ -539,15 +550,13 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
     oversub = float(f["oversubscription"])
     dual = bool(f["dual_homed"])
 
-    # leaf scope: cluster = fill leaf ports across the whole cluster; su = front-end leaves per back-end SU
-    # (racked with that SU's back-end leaves); auto = su for rack-scale SUs of 7+ racks (7 / 14-rack SUs),
-    # cluster for small SUs (3 racks) where per-SU leaves would sit mostly empty.
-    scope_cfg = str(f.get("leaf_scope") or "cluster").lower()
+    # leaf scope: su (default, back-end SU based) = front-end leaves per back-end SU (racked with that SU's
+    # back-end leaves); cluster (port optimized) = fill leaf ports across the whole cluster. The old "auto" value
+    # (saved designs) now means su.
+    scope = str(f.get("leaf_scope") or "su").lower()
+    if scope not in ("su", "cluster"):
+        scope = "su"
     be_on = bool(be and be.get("enabled"))
-    su_racks = float(be.get("su_racks") or 0) if be_on else 0.0
-    scope = scope_cfg
-    if scope_cfg == "auto":
-        scope = "su" if (be_on and p.get("rack_scale") and su_racks >= 7) else "cluster"
     dl = leaf_plan(leaf, int(compute["speed"]), oversub)["down_links_max"]
     per_su = None
     if scope == "su" and be_on and be["plane"]["num_su"] > 1:
@@ -557,6 +566,18 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
             n_i = min(su_n, cl["nodes"] - i * su_n)
             k = max(ceil_div(n_i * compute["ports"], dl), 1)
             per_su.append(_even(k) if dual else k)
+        # shared endpoints (head / storage nodes without dedicated service leaves) take the ports the SUs leave
+        # free; if they do not fit, the last SU gets extra leaves (pairs) until no leaf is over-full
+        dg0 = leaf_plan(leaf, int(compute["speed"]), oversub)["down_group"]
+        for c in classes:
+            c["_split"] = dg0.split_factor(int(c["speed"])) or 1
+        extra_leaves = 0
+        while extra_leaves < 64:
+            lg_ = _frontend_leaf_groups(cl, classes, dual, dl, sum(per_su), per_su, be["su_nodes"])
+            if max(g["ports_used"] for g in lg_["groups"]) <= lg_["ports_max"] + 1e-9:
+                break
+            per_su[-1] += 2 if dual else 1
+            extra_leaves += 2 if dual else 1
 
     # dedicated service leaf pairs (storage, control / head nodes)
     service = OrderedDict()
@@ -603,12 +624,10 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
                           "%d SU(s) -> %d compute leaves, %.1f of %d downlink ports used per leaf on average." % (
                               per_su[0], len(per_su), sum(per_su), r["leaf_down_ports_used_avg"],
                               r["leaf_down_ports"]))
+        if extra_leaves:
+            r["notes"].append("SU %d has %d more front-end leaves for the head / storage nodes that share the "
+                              "compute leaves." % (len(per_su), extra_leaves))
     r["leaf_scope"] = "su" if per_su else "cluster"
-    if scope_cfg == "auto":
-        r["notes"].append(
-            "Leaf scope (auto): %s — back-end SU is %g racks." % (
-                "front-end leaves per SU" if per_su else "leaf ports filled across the cluster, SUs ignored",
-                su_racks) if be_on else "Leaf scope (auto): leaf ports filled across the cluster.")
     r["leaf_groups"] = _frontend_leaf_groups(cl, classes, dual, dl, r["leaves"], per_su,
                                              be["su_nodes"] if per_su else 0)
     # uplinks per leaf, for the topology: each compute leaf group by its load, service and border pairs by role

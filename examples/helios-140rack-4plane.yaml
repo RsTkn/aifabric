@@ -22,7 +22,7 @@ backend:
 frontend:
   leaf: SSE-T8164
   spine: SSE-T8164
-  leaf_scope: auto        # 7-rack SU -> front-end leaves per SU
+  leaf_scope: su          # back-end SU based: front-end leaves per 7-rack SU
   service_leaves: dedicated
   border_leaves: 2
   edge_routers: 2

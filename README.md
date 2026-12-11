@@ -190,7 +190,7 @@ backend:
   uplink_speed: 800               # auto | native | match | a speed, e.g. 800 = 1.6T ports as 2 x 800G
   shuffle_form: trunk             # cassette (patch panels + jumpers) | trunk (shuffler trunk cables, no patch racks)
 frontend:
-  leaf_scope: su                  # cluster (fewest leaves) | su (leaves per back-end SU, racked with the SU)
+  leaf_scope: su                  # su (default, back-end SU based: leaves per SU, racked with it) | cluster (port optimized)
   service_leaves: dedicated       # shared | dedicated (storage and control nodes on their own leaf pairs)
   edge_routers: 2                 # border leaf -> edge router links (edge_links_per_border, edge_speed)
 oob:
@@ -286,8 +286,8 @@ downlinks, e.g. 7-rack SUs with 126 of 128 x 400G used) keeps the **whole uplink
 the Supermicro Helios reference. The spine count is the fewest that divides the uplink count, so every leaf has
 equal links to every spine.
 
-With `planes: auto`, Helios and Vera Rubin keep every back-end plane at **64 spines or fewer**: up to 224 racks
-4 planes, above 224 racks **8 planes** (2-tier up to 448 racks, then 3-tier pods). Asking for 4 planes explicitly
+With `planes: auto`, Helios and Vera Rubin use **2 planes up to 96 racks** (3-rack SUs), 4 planes up to 224 racks,
+and above 224 racks **8 planes**, keeping every plane at 64 spines or fewer (2-tier up to 448 racks, then 3-tier pods). Asking for 4 planes explicitly
 still gives 4 planes of 128 spines when the cluster needs it.
 
 Every run lists the **plane options** it considered: tiers, switches, optics, max GPUs at 2 tiers, and lane compatibility.

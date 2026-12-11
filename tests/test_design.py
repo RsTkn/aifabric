@@ -92,7 +92,9 @@ class BackendSizing(unittest.TestCase):
             self.assertEqual(fe["leaves"], 80)
 
     def test_helios_frontend_fills_ports_for_3_rack_su(self):
-        d = design(cluster={"platform": "mi450-helios", "racks": 8}, backend={"planes": 2})
+        # port optimized (leaf_scope cluster): leaf ports filled across the cluster, SUs ignored
+        d = design(cluster={"platform": "mi450-helios", "racks": 8}, backend={"planes": 2},
+                   frontend={"leaf_scope": "cluster"})
         fe = d["networks"]["frontend"]
         self.assertEqual(d["networks"]["backend"]["su_racks"], 3)
         self.assertEqual(fe["leaf_scope"], "cluster")
@@ -913,8 +915,12 @@ class LayoutLengths(unittest.TestCase):
         self.assertEqual(len([r for r in lo["rows"] if r["kind"] == "compute"]), 4)   # one 14-rack SU per row
         self.assertEqual(lo["compute_racks"], 56)
         self.assertEqual(lo["patch_racks"], 16)        # 504 4x4 cassettes per SU / 160 per rack -> 4 per SU
-        self.assertEqual(lo["leaf_racks"], 16)         # 32 leaves per SU / 8 per rack
+        # back-end SU based front-end (default): 32 back-end + 4 front-end leaves per SU / 8 per rack -> 5 per SU
+        self.assertEqual(lo["leaf_racks"], 20)
         self.assertEqual(d["summary"]["network_racks"], lo["network_racks"])
+        lo = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"racks_per_su": 14},
+                    frontend={"leaf_scope": "cluster"})["layout"]
+        self.assertEqual(lo["leaf_racks"], 16)         # port optimized: 32 back-end leaves per SU / 8 per rack
 
     def test_length_histograms_match_bom(self):
         d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"racks_per_su": 14})
@@ -1051,6 +1057,24 @@ class TopologyExport(unittest.TestCase):
 
 
 class FrontendDesignChoice(unittest.TestCase):
+    def test_su_based_is_the_default_and_auto_is_gone(self):
+        for fe_cfg in ({}, {"leaf_scope": "auto"}):          # "auto" in an old saved design now means su
+            d = design(cluster={"platform": "mi450-helios", "racks": 96}, frontend=fe_cfg)
+            fe = d["networks"]["frontend"]
+            self.assertEqual(fe["leaf_scope"], "su")
+            self.assertEqual([o["scope"] for o in fe["design_choice"]["options"] if o["selected"]], ["su"])
+            self.assertFalse(any("Leaf scope (auto)" in x for x in fe["notes"]))
+        d = design(cluster={"platform": "gb300-nvl72", "racks": 24})
+        self.assertEqual(d["networks"]["frontend"]["leaf_scope"], "su")
+
+    def test_helios_and_vera_rubin_use_2_planes_up_to_96_racks(self):
+        for plat in ("mi450-helios", "vr-nvl144"):
+            for racks, planes, su in ((8, 2, 3), (96, 2, 3), (97, 4, 7), (240, 8, 14)):
+                be = design(cluster={"platform": plat, "racks": racks})["networks"]["backend"]
+                self.assertEqual((be["planes"], be["su_racks"], be["plane"]["tiers"]), (planes, su, 2), (plat, racks))
+        be = design(cluster={"platform": "mi450-helios", "racks": 96}, backend={"planes": 8})["networks"]["backend"]
+        self.assertEqual(be["planes"], 8)                     # an explicit plane count still wins
+
     def test_offered_for_3_rack_su_up_to_96_racks(self):
         for scope in ("cluster", "su"):
             d = design(cluster={"platform": "gb300-nvl72", "racks": 24}, frontend={"leaf_scope": scope})
