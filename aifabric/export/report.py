@@ -115,9 +115,17 @@ def to_markdown(d: Dict[str, Any]) -> str:
             ["Leaf uplinks", "%d x %dG" % (n["up_per_leaf"], n["up_speed"])],
             ["Achieved oversubscription", "%s:1" % n["achieved_oversub"]],
         ] + ([["Homing", "dual-homed — %s" % n["dual_homing"]]] if n.get("dual_homing") else []) + (
-            [["Leaf scope", "leaf pairs per back-end SU" if n["leaf_scope"] == "su"
-              else "leaf ports filled across the cluster"]] if n.get("leaf_scope") else []) + [
+            [["Leaf scope", "back-end SU based — leaf pairs per back-end SU" if n["leaf_scope"] == "su"
+              else "port optimized — leaf ports filled across the cluster"]] if n.get("leaf_scope") else []) + [
         ]))
+        ch = n.get("design_choice") if key == "frontend" else None
+        if ch:
+            L += ["", "Front-end design options (%d racks on %d-rack back-end SUs):" % (ch["racks"], ch["su_racks"]), ""]
+            L.append(_table(["Design", "Tiers", "Compute leaves", "All leaves", "Spines", "Switches",
+                           "Ports used / leaf (avg)", "In use"],
+                          [[o["label"], o["tiers"], o["compute_leaves"], o["leaves_total"], o["spines"], o["switches"],
+                            "%s / %s" % (o["ports_used_avg"], o["ports_per_leaf"]), "yes" if o["selected"] else ""]
+                           for o in ch["options"]]))
         L += [""] + ["- " + x for x in n["notes"]]
 
     o = nets["oob"]

@@ -560,7 +560,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
 
     # ---- title
     out.append(_t(20, 30, title, 18, weight="700"))
-    scope = "leaf pairs per back-end SU" if n.get("leaf_scope") == "su" else "leaf ports filled across the cluster"
+    scope = "back-end SU based (leaf pairs per SU)" if n.get("leaf_scope") == "su" else "port optimized (leaf ports filled across the cluster)"
     sub = "%s · %d compute leaf %s (%s) · %s" % (
         d["summary"]["platform"], len(groups), "pairs" if dual else "leaves", n["leaf_model"], scope)
     out.append(_t(20, 50, sub, 12, MUTED))

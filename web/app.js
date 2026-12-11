@@ -318,12 +318,21 @@ function render(d) {
         ["Super-spines", x.superspines ? `${x.spine_model} x ${x.superspines}` : "—"],
         ["Leaf uplinks", `${x.up_per_leaf} x ${x.up_speed}G`], ["Achieved oversubscription", `${x.achieved_oversub}:1`],
         ...(x.dual_homing ? [["Homing", `dual-homed — ${x.dual_homing}`]] : []),
-        ...(x.leaf_scope ? [["Leaf scope", x.leaf_scope === "su" ? "leaf pairs per back-end SU" : "leaf ports filled across the cluster"]] : []),
+        ...(x.leaf_scope ? [["Leaf scope", x.leaf_scope === "su" ? "back-end SU based — leaf pairs per back-end SU" : "port optimized — leaf ports filled across the cluster"]] : []),
       ]) + (x.leaf_groups ? `<h3>Racks → compute leaf ${x.leaf_groups.group_size === 2 ? "pairs" : "groups"}</h3>` +
         table([x.leaf_groups.group_size === 2 ? "Leaf pair" : "Leaf", "SU", "Racks (nodes)", "Nodes", "Links per leaf", "Also on this pair"],
           x.leaf_groups.groups.map((g) => [g.name, g.su || "—", g.racks.map((r) => `${r.rack} (${r.nodes})`).join(", ") || "—",
             g.nodes, `${g.links_per_leaf} / ${x.leaf_groups.links_per_leaf_max}`,
             Object.entries(g.others || {}).map(([k, v]) => `${v} ${k}`).join(", ") || "—"]), [3]) : "") + notes(x.notes);
+    if (key === "frontend" && x.design_choice) {
+      const ch = x.design_choice;
+      panes[title] = `<h3>Front-end design</h3><p class="hint">${fmt(ch.racks)} racks (≤ ${ch.max_racks}) on ${ch.su_racks}-rack back-end SUs: ` +
+        `choose leaf pairs per back-end SU (racked with each SU, grows SU by SU) or a port-optimized design (leaf ports filled across the cluster, fewest leaves).</p>` +
+        table(["Design", "Tiers", "Compute leaves", "All leaves", "Spines", "Switches", "Ports used / leaf (avg)", ""],
+          ch.options.map((o) => [o.label, o.tiers, o.compute_leaves, o.leaves_total, o.spines, o.switches,
+            `${o.ports_used_avg} / ${o.ports_per_leaf}`, o.selected ? "in use" : "FESCOPE:" + o.scope]), [1, 2, 3, 4, 5]) +
+        "<h3>Endpoints</h3>" + panes[title];
+    }
   }
   const swTable = (x) => table(["Role", "Model", "Qty"], x.switches.map((s) => [s.role, s.model, s.qty]), [2]);
   if (n.oob.enabled) {
@@ -425,6 +434,11 @@ function render(d) {
     const t = td.textContent;
     if (t === "PASS" || t === "yes") td.classList.add("pass");
     if (t === "FAIL" || t.startsWith("no — ")) td.classList.add("fail");
+    if (t.startsWith("FESCOPE:")) {
+      const scope = t.slice(8);
+      td.innerHTML = `<button type="button">Use ${scope === "su" ? "back-end SU based" : "port optimized"}</button>`;
+      td.firstChild.onclick = () => { $("select[name='frontend.leaf_scope']").value = scope; run(); };
+    }
     if (t.startsWith("USE:")) {
       const model = t.slice(4);
       td.innerHTML = `<button type="button">Use ${esc(model)}</button>`;

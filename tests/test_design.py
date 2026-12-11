@@ -1048,3 +1048,44 @@ class TopologyExport(unittest.TestCase):
         assert b"svgBlip" in z.read("ppt/slides/slide2.xml")
         only = zipfile.ZipFile(io.BytesIO(topology_pptx(d, ["backend"])))
         assert len([f for f in only.namelist() if _re.match(r"ppt/slides/slide\d+\.xml$", f)]) == 2
+
+
+class FrontendDesignChoice(unittest.TestCase):
+    def test_offered_for_3_rack_su_up_to_96_racks(self):
+        for scope in ("cluster", "su"):
+            d = design(cluster={"platform": "gb300-nvl72", "racks": 24}, frontend={"leaf_scope": scope})
+            fe = d["networks"]["frontend"]
+            self.assertEqual(d["networks"]["backend"]["su_racks"], 3)
+            ch = fe["design_choice"]
+            self.assertEqual([o["scope"] for o in ch["options"]], ["su", "cluster"])
+            self.assertEqual([o["scope"] for o in ch["options"] if o["selected"]], [scope])
+            su, port = ch["options"]
+            self.assertGreater(su["compute_leaves"], port["compute_leaves"])    # SU based: leaves per SU
+            sel = su if scope == "su" else port
+            self.assertEqual(sel["compute_leaves"], fe["leaves"])               # the BOM uses the selected one
+
+    def test_not_offered_above_96_racks_or_on_bigger_sus(self):
+        d = design(cluster={"platform": "gb300-nvl72", "racks": 120})
+        self.assertNotIn("design_choice", d["networks"]["frontend"])
+        d = design(cluster={"platform": "mi450-helios", "racks": 140}, backend={"planes": 4})
+        self.assertNotIn("design_choice", d["networks"]["frontend"])
+
+
+class ExportNames(unittest.TestCase):
+    def test_file_stem_uses_project_and_customer(self):
+        from aifabric.export import file_stem
+        self.assertEqual(file_stem({"project": {"name": "Helios 140 racks", "customer": "Acme Cloud"}}),
+                         "Helios-140-racks_Acme-Cloud")
+        self.assertEqual(file_stem({"project": {"name": "GB300 / Phase 1", "customer": ""}}), "GB300-Phase-1")
+        self.assertEqual(file_stem({"project": {"name": "Acme GB300", "customer": "acme"}}), "Acme-GB300")
+        self.assertEqual(file_stem({"project": {"name": "", "customer": "Acme"}}), "Acme")
+        self.assertEqual(file_stem({}), "design")
+
+    def test_cli_outputs_named_after_project_and_customer(self):
+        import tempfile
+        from aifabric.cli import write_outputs
+        d = design(project={"name": "Lab 4", "customer": "Acme"}, cluster={"platform": "hgx-h100", "gpus": 256})
+        with tempfile.TemporaryDirectory() as t:
+            files = [os.path.basename(f) for f in write_outputs(d, t)]
+        self.assertIn("Lab-4_Acme-bom.xlsx", files)
+        self.assertTrue(all(f.startswith("Lab-4_Acme-") for f in files))

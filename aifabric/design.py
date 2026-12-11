@@ -660,6 +660,42 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
     return r
 
 
+# Front-end design choice for small clusters on 3-rack back-end SUs: leaf pairs per back-end SU (racked with the
+# SU, grows SU by SU) or port optimized (leaf ports filled across the cluster: fewest leaves). Both are sized
+# and shown; frontend.leaf_scope picks the one that goes into the BOM.
+FE_CHOICE_MAX_RACKS = 96
+FE_CHOICE_SU_RACKS = 3
+FE_SCOPE_LABEL = OrderedDict([("su", "Back-end SU based"), ("cluster", "Port optimized")])
+
+
+def frontend_choice(cfg, cat, cl, be, fe) -> Optional[Dict[str, Any]]:
+    """Both front-end designs side by side when the cluster is <= 96 racks on 3-rack back-end SUs."""
+    if not (fe.get("enabled") and be and be.get("enabled") and cl["racks"] <= FE_CHOICE_MAX_RACKS
+            and int(round(float(be.get("su_racks") or 0))) == FE_CHOICE_SU_RACKS
+            and int(be["plane"].get("num_su") or 0) > 1):
+        return None
+    opts = []
+    for scope, label in FE_SCOPE_LABEL.items():
+        if fe.get("leaf_scope") == scope:
+            r = fe
+        else:
+            c2 = copy.deepcopy(cfg)
+            c2["frontend"]["leaf_scope"] = scope
+            r = design_frontend(c2, cat, cl, be)
+        if not r.get("enabled"):
+            continue
+        opts.append({"scope": scope, "label": label, "tiers": r.get("tiers"),
+                     "compute_leaves": r["leaves"], "leaves_total": sum(
+                         s["qty"] for s in r["switches"] if s["role"].endswith("leaf")),
+                     "spines": r.get("spines", 0), "superspines": r.get("superspines", 0),
+                     "switches": sum(s["qty"] for s in r["switches"]),
+                     "ports_used_avg": r.get("leaf_down_ports_used_avg"), "ports_per_leaf": r.get("leaf_down_ports"),
+                     "selected": fe.get("leaf_scope") == scope})
+    if len(opts) < 2:
+        return None
+    return {"racks": cl["racks"], "su_racks": FE_CHOICE_SU_RACKS, "max_racks": FE_CHOICE_MAX_RACKS, "options": opts}
+
+
 def _frontend_leaf_groups(cl, classes, dual: bool, dl: int, leaves: int, per_su, su_nodes: int):
     """Which racks / nodes land on each compute leaf group (a leaf pair when dual-homed, else one leaf).
     Nodes fill a group's downlinks before the next group starts (per SU when per_su is set). Endpoints that
@@ -1403,6 +1439,16 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
             nets["backend"] = design_backend(cfg, cat, cl) if cfg["backend"].get("enabled") else {"enabled": False}
         nets["frontend"] = design_frontend(cfg, cat, cl, nets["backend"]) if cfg["frontend"].get("enabled") \
             else {"enabled": False}
+        ch = frontend_choice(cfg, cat, cl, nets["backend"], nets["frontend"])
+        if ch:
+            nets["frontend"]["design_choice"] = ch
+            cur = next(o for o in ch["options"] if o["selected"])
+            alt = next(o for o in ch["options"] if not o["selected"])
+            nets["frontend"]["notes"].append(
+                "Front-end design: %s (%d leaves, %d spines). %d racks on %d-rack back-end SUs, so the %s design "
+                "is also available: %d leaves, %d spines (Leaf placement)." % (
+                    cur["label"], cur["leaves_total"], cur["spines"], cl["racks"], ch["su_racks"],
+                    alt["label"], alt["leaves_total"], alt["spines"]))
         nets["storage"] = design_storage(cfg, cat, cl)
         nets["inband"] = design_inband(cfg, cat, cl)
         data_sw = sum(s["qty"] for n in nets.values() for s in n.get("switches", []))

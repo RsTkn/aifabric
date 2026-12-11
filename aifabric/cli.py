@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 
 import yaml
@@ -17,7 +16,8 @@ def write_outputs(d, out_dir: str, topology=()) -> list:
     from .export.svg import all_svgs
     from .export.xlsx import to_xlsx
     os.makedirs(out_dir, exist_ok=True)
-    slug = re.sub(r"[^a-z0-9]+", "-", d["config"]["project"]["name"].lower()).strip("-") or "design"
+    from .export import file_stem
+    slug = file_stem(d["config"])
     files = []
 
     def put(name, data, mode="w"):

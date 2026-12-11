@@ -24,6 +24,7 @@ from .auth import COOKIE, Auth, UserStore
 from .mail import Mailer, MailConfig
 from .catalog import Catalog
 from .design import DEFAULTS, run_design
+from .export import file_stem
 from .export.report import bom_csv, to_json, to_markdown
 from .export.svg import all_svgs
 from .export.xlsx import to_xlsx
@@ -218,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         if m and d["networks"]["backend"].get("enabled"):
             from .portmap import BackendPortMap, NIC_COLS, FAB_COLS, to_csv
             pm = BackendPortMap(d)
-            slug = re.sub(r"[^a-z0-9]+", "-", d["config"]["project"]["name"].lower()).strip("-") or "design"
+            slug = file_stem(d["config"])
             rn, rf, cn, cf = pm.nic_rows(), pm.fabric_rows(), NIC_COLS, FAB_COLS
             if d.get("layout") and "options" in d["layout"]:
                 from .layout import (Layout, nic_rows_with_lengths, fabric_rows_with_lengths, NIC_LEN_COLS,
@@ -236,7 +237,7 @@ class Handler(BaseHTTPRequestHandler):
             from .export.deck import ExportUnavailable, topology_pdf, topology_pptx
             from urllib.parse import parse_qs, urlparse
             nets = [x for x in (parse_qs(urlparse(self.path).query).get("nets") or [""])[0].split(",") if x] or None
-            slug = re.sub(r"[^a-z0-9]+", "-", d["config"]["project"]["name"].lower()).strip("-") or "design"
+            slug = file_stem(d["config"])
             try:
                 if m.group(1) == "pdf":
                     body, ctype = topology_pdf(d, nets), "application/pdf"
@@ -250,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/export/(xlsx|csv|md|json)$", path)
         if m:
             fmt = m.group(1)
-            slug = re.sub(r"[^a-z0-9]+", "-", d["config"]["project"]["name"].lower()).strip("-") or "design"
+            slug = file_stem(d["config"])
             body, ctype, fname = {
                 "xlsx": (lambda: to_xlsx(d), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          "%s-bom.xlsx" % slug),
