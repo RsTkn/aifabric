@@ -224,6 +224,25 @@ class BackendSizing(unittest.TestCase):
         self.assertEqual([pd["leaves"] for pd in fe["pod_plan"]], [32, 32, 32, 30, 6])
         self.assertEqual((fe["spines"], fe["superspines"]), (130, 128))
 
+    def test_summary_breakdown_by_role(self):
+        # summary: switches per network and role, optics and cables per link tier; they add up to the totals
+        for cfg in ({"cluster": {"platform": "mi450-helios", "racks": 224}, "storage": {"mode": "dedicated"}},
+                    {"cluster": {"platform": "hgx-b300", "gpus": 1024}, "growth": {"phases": [{"racks": 4}], "view": "1"}}):
+            d = design(**cfg)
+            s, br = d["summary"], d["summary"]["by_role"]
+            self.assertEqual(sum(r["switches_total"] for r in br["rows"]), s["switch_count"])
+            self.assertEqual(sum(r["optics_total"] for r in br["rows"]) + br["spares"]["optics"], s["optics_total"])
+            self.assertEqual(sum(r["cables_total"] for r in br["rows"]) + br["spares"]["cables"], s["cables_total"])
+        d = design(cluster={"platform": "mi450-helios", "racks": 224})
+        rows = {r["network"]: r for r in d["summary"]["by_role"]["rows"]}
+        be = {x["role"]: x["qty"] for x in rows["backend"]["switches"]}
+        fe = {x["role"]: x["qty"] for x in rows["frontend"]["switches"]}
+        self.assertEqual((be["Leaf"], be["Spine"]), (512, 256))              # 4 planes x (128 leaves, 64 spines)
+        self.assertEqual((fe["Leaf"], fe["Spine"], fe["Super-spine"]), (128, 130, 128))
+        self.assertIn("Spine \u2013 super-spine", [x["role"] for x in rows["frontend"]["optics"]])
+        self.assertIn("oob", rows)
+        self.assertIn("Switches by role", to_markdown(d))
+
     def test_frontend_rejects_200g_lane_switches(self):
         # Helios and Vera Rubin front-end NICs run 100G SerDes lanes: SSE-T8264S/C (200G lanes) cannot be a
         # front-end or storage leaf or spine, and the web UI does not offer them there

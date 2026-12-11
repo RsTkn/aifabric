@@ -39,6 +39,17 @@ def to_markdown(d: Dict[str, Any]) -> str:
         ["Optics incl. spares", s["optics_total"]], ["Cables incl. spares", s["cables_total"]],
         ["Validation", "all checks passed" if s["checks_passed"] else "**FAILED — see section 7**"],
     ]))
+    br = s.get("by_role")
+    if br and br["rows"]:
+        def _cell(items, total):
+            txt = "<br>".join("%s %s" % (x["role"], "{:,}".format(x["qty"])) for x in items)
+            return (txt + "<br>**Total %s**" % "{:,}".format(total)) if len(items) > 1 else (txt or "—")
+        rows = [["**%s**" % r["label"]] + [_cell(r[k], r[k + "_total"]) for k in ("switches", "optics", "cables")]
+                for r in br["rows"]]
+        rows.append(["Spares", "%s (not in the switch total)" % "{:,}".format(br["spares"]["switches"]),
+                     "{:,}".format(br["spares"]["optics"]), "{:,}".format(br["spares"]["cables"])])
+        L.append("\nSwitches, optics and cables by network and role (spares on the last row):\n")
+        L.append(_table(["Network", "Switches by role", "Optics by link", "Cables by link"], rows))
 
     be = nets["backend"]
     if be.get("enabled"):

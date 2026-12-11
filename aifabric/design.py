@@ -1205,6 +1205,55 @@ def consolidate(lines: List[Dict[str, Any]], cfg, cat) -> Dict[str, Any]:
             "priced_total": round(total_known, 2), "unpriced_lines": missing_price}
 
 
+NET_LABEL = OrderedDict([("backend", "Back-end"), ("frontend", "Front-end"), ("storage", "Storage"),
+                         ("inband", "In-band"), ("oob", "OOB")])
+ROLE_LABEL = {"leaf": "Leaf", "spine": "Spine", "super-spine": "Super-spine", "border-leaf": "Border leaf",
+              "control-leaf": "Control leaf", "storage-leaf": "Storage leaf", "service-leaf": "Service leaf",
+              "inband-access": "Access", "inband-agg": "Aggregation", "inband-core": "Core",
+              "oob-access": "Access (compute racks)", "oob-leaf": "Access (network racks)", "oob-agg": "Aggregation", "oob-net-agg": "Network-rack agg",
+              "oob-dist": "Distribution", "oob-core": "Core"}
+TIER_LABEL = {"nic-leaf": "NIC \u2013 leaf", "leaf-spine": "Leaf \u2013 spine",
+              "spine-superspine": "Spine \u2013 super-spine", "border-edge": "Border \u2013 edge router",
+              "node-access": "Node \u2013 access", "access-agg": "Access \u2013 aggregation",
+              "agg-core": "Aggregation \u2013 core", "leaf-agg": "Access \u2013 aggregation",
+              "agg-dist": "Aggregation \u2013 distribution", "dist-core": "Distribution \u2013 core",
+              "device-leaf": "Device \u2013 OOB switch (1G)", "mclag-peer": "MC-LAG peer links",
+              "all switches": "Switch management ports"}
+
+
+def role_breakdown(bom: Dict[str, Any]) -> Dict[str, Any]:
+    """Summary counts per network and role: switches by role (leaf, spine ...), optics and cables by link tier
+    (NIC-leaf, leaf-spine ...). Role quantities exclude spares; the spares row makes optics and cables add up to the
+    summary totals."""
+    nets: "OrderedDict[str, Dict[str, OrderedDict]]" = OrderedDict()
+    for ln in bom["lines"]:
+        sec = {"Switches": "switches", "Optics": "optics", "Cables": "cables"}.get(ln["section"])
+        if not sec or not ln.get("qty"):
+            continue
+        net = ln["network"]
+        note = str(ln.get("notes") or "")
+        if sec == "switches":
+            role = ROLE_LABEL.get(note, note.replace("-", " ").capitalize())
+        else:
+            m = re.match(r"^%s ([\w-]+)" % re.escape(net), note)
+            key = m.group(1) if m else note
+            role = TIER_LABEL.get(key, key.replace("-", " \u2013 ").capitalize())
+        d = nets.setdefault(net, {"switches": OrderedDict(), "optics": OrderedDict(), "cables": OrderedDict()})
+        d[sec][role] = d[sec].get(role, 0) + int(ln["qty"])
+    rows = []
+    order = list(NET_LABEL) + [n for n in nets if n not in NET_LABEL]
+    for net in order:
+        if net not in nets:
+            continue
+        d = nets[net]
+        rows.append({"network": net, "label": NET_LABEL.get(net, net),
+                     **{k: [{"role": r, "qty": q} for r, q in d[k].items()] for k in ("switches", "optics", "cables")},
+                     **{k + "_total": sum(d[k].values()) for k in ("switches", "optics", "cables")}})
+    spares = {k: sum(c["spares"] for c in bom["consolidated"] if c["section"] == sec)
+              for k, sec in (("switches", "Switches"), ("optics", "Optics"), ("cables", "Cables"))}
+    return {"rows": rows, "spares": spares}
+
+
 def parse_view(v) -> Tuple[int, bool]:
     """growth.view: N = everything through phase N; "N only" = just what phase N adds."""
     if v is None or isinstance(v, bool):
@@ -1485,6 +1534,7 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
             assumptions.insert(0, "Phase view: %s. Summary, BOM and topology show what is installed through that "
                                   "phase (spines and core for the full build, spares on the installed quantity); "
                                   "the Growth tab still lists every phase." % view["label"])
+    summary["by_role"] = role_breakdown(bom)
     return {"ok": True, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "config": cfg, "cluster": {k: v for k, v in cl.items() if k != "platform"},
             "platform": p, "summary": summary, "networks": nets, "bom": bom, "growth": growth, "layout": layout,

@@ -269,6 +269,22 @@ function render(d) {
   $("#cards").innerHTML = cards.map(([k, v]) => `<div class="card"><div class="v">${fmt(v)}</div><div class="k">${esc(k)}</div></div>`).join("") +
     `<div class="card ${s.checks_passed ? "ok" : "bad"}"><div class="v">${s.checks_passed ? "PASS" : "FAIL"}</div><div class="k">Validation</div></div>`;
 
+  // switches, optics and cables per network and role, under the summary cards
+  const br = s.by_role;
+  $("#byrole").hidden = !br || !br.rows.length;
+  if (br && br.rows.length) {
+    const cell = (items, total) => items.map((x) => `<div class="it"><span>${esc(x.role)}</span><span>${fmt(x.qty)}</span></div>`).join("") +
+      (items.length > 1 ? `<div class="it tot"><span>Total</span><span>${fmt(total)}</span></div>` : "");
+    const rows = br.rows.map((r) => `<tr><td class="net">${esc(r.label)}</td>` +
+      ["switches", "optics", "cables"].map((k) => `<td>${r[k].length ? cell(r[k], r[k + "_total"]) : "—"}</td>`).join("") + "</tr>");
+    const sum = (k) => br.rows.reduce((a, r) => a + r[k + "_total"], 0);
+    rows.push(`<tr class="foot"><td>Spares</td><td class="num">${fmt(br.spares.switches)} (not in the Switches total)</td>` +
+      `<td class="num">${fmt(br.spares.optics)}</td><td class="num">${fmt(br.spares.cables)}</td></tr>`);
+    rows.push(`<tr><td class="net">All networks</td><td class="tot">${fmt(sum("switches"))}</td>` +
+      `<td class="tot">${fmt(sum("optics") + br.spares.optics)} incl. spares</td><td class="tot">${fmt(sum("cables") + br.spares.cables)} incl. spares</td></tr>`);
+    $("#byrole").innerHTML = `<table><thead><tr><th>Network</th><th>Switches by role</th><th>Optics by link</th><th>Cables by link</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  }
+
   const panes = {};
   const n = d.networks;
   if (n.backend.skipped === "single_rack")

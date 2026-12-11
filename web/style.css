@@ -28,6 +28,16 @@ input[type=checkbox] { width: auto; margin: 0; }
 .card .k { color: var(--muted); font-size: 12px; }
 .card.bad { border-color: var(--bad); background: var(--badbg); }
 .card.ok .v { color: var(--ok); }
+.byrole { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
+.byrole table { font-size: 12.5px; }
+.byrole td { padding: 6px 10px; }
+.byrole th { position: static; }
+.byrole .net { font-weight: 650; white-space: nowrap; }
+.byrole .tot { font-weight: 650; font-variant-numeric: tabular-nums; }
+.byrole .it { display: flex; justify-content: space-between; gap: 12px; white-space: nowrap; }
+.byrole .it span:last-child, .byrole .num { font-variant-numeric: tabular-nums; }
+.byrole .it span:first-child { color: var(--muted); }
+.byrole tr.foot td { background: #f9fafb; color: var(--muted); }
 .dl { margin: 14px 0 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); }
 button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
 button:hover { border-color: var(--accent); color: var(--accent); }
