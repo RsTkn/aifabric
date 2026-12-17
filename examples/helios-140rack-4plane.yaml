@@ -26,6 +26,7 @@ frontend:
   service_leaves: dedicated
   border_leaves: 2
   edge_routers: 2
+storage: {sizing: fixed, nodes: 8}   # one storage leaf pair, as in the reference
 oob: {scheme: tiered}
 inband: {enabled: true}
 network_racks: {leaf_rack_switches: 10, core_rack_switches: 16}

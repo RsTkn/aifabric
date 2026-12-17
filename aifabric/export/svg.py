@@ -221,10 +221,19 @@ def backend_svg(d: Dict[str, Any]) -> str:
             anchors.append((x + 40 + (p + 0.5) * lw_all / P, y_su, p))
         if sh:
             out.append(_r(lx0, sh_y, lw_all, 24, "#fff7ed", "#c2410c", 1, 4, dash="4 3"))
-            per_su = n_s * (sh["count"] // max(cl["nodes"], 1))
-            kind = "shuffler trunks" if sh.get("form") == "trunk" else "shuffle cassettes"
-            out.append(_t(lx0 + lw_all / 2, sh_y + 16, "%d %s %s · 1 rail of %d %ss -> %d planes" % (
-                per_su, kind, sh["size"], sh["group_nodes"], term.split()[-1], sh["sw_conns"]), 10, "#9a3412", "middle"))
+            if sh.get("form") == "box":
+                per_su = int(math.ceil(n_s / float(sh["group_nodes"]))) * sh["nics_per_node"]
+                lbl = "%d MMC-16 shuffler boxes %s · 1 rail of %d %ss (4 Y cables) -> %d leaf ports (one per plane)" % (
+                    per_su, sh["size"], sh["group_nodes"], term.split()[-1], sh["sw_conns"])
+            elif sh.get("form") == "ydirect":
+                per_su = int(math.ceil(n_s / 2.0)) * sh["nics_per_node"]
+                lbl = "%d MMC-16 to 2x MPO-8 Y cables · 1 rail of 2 %ss -> 1 leaf port" % (per_su, term.split()[-1])
+            else:
+                per_su = n_s * (sh["count"] // max(cl["nodes"], 1))
+                kind = "shuffler trunks" if sh.get("form") == "trunk" else "shuffle cassettes"
+                lbl = "%d %s %s · 1 rail of %d %ss -> %d planes" % (
+                    per_su, kind, sh["size"], sh["group_nodes"], term.split()[-1], sh["sw_conns"])
+            out.append(_t(lx0 + lw_all / 2, sh_y + 16, lbl, 10, "#9a3412", "middle"))
         # racks: rail-coloured cages per node
         nr = min(racks_s, 16)
         rw = min(26.0, (lw_all - 3 * (nr - 1)) / float(max(nr, 1)))
@@ -529,6 +538,30 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         return {"kind": "compute", "g": gs[0], "gs": gs, "gis": units[ui], "racks": rs, "su": gs[0].get("su")
                 if su_mode else None, "w": max(200, min(nr, 8) * 50 + 40, len(gs) * 180)}
 
+    def pod_item(q, uis):
+        # a compute pod drawn compactly: its first and last leaf pair, the pair count, one endpoint box for all
+        # its racks, and the pod's uplinks to its spines
+        gis = [gi for u in uis for gi in units[u]]
+        gs_all = [groups[i] for i in gis]
+        shown_ = [gis[0], gis[-1]] if len(gis) > 1 else gis[:1]
+        rk_ = []
+        for g in gs_all:
+            for r in g["racks"]:
+                if not rk_ or rk_[-1] != r["rack"]:
+                    rk_.append(r["rack"])
+        sus_ = sorted({g["su"] for g in gs_all if g.get("su")})
+        ps = {"pod": q, "pairs": len(gs_all), "leaves": sum(g["leaves"] for g in gs_all),
+              "nodes": sum(g["nodes"] for g in gs_all), "racks": rk_, "sus": sus_,
+              "links_max": max(g["links_per_leaf"] for g in gs_all),
+              "uplinks": sum(int(g.get("uplinks") or 0) * g["leaves"] for g in gs_all),
+              "up_speed": gs_all[0].get("up_speed"),
+              "others": {}}
+        for g in gs_all:
+            for k_, v_ in (g.get("others") or {}).items():
+                ps["others"][k_] = ps["others"].get(k_, 0) + v_
+        return {"kind": "compute", "g": groups[gis[0]], "gs": [groups[i] for i in shown_], "gis": gis,
+                "racks": [], "su": None, "podsum": ps, "w": 440}
+
     def gap_item(uis, more, what, pod=None):
         it = {"kind": "gap", "w": 70, "more": more, "what": what, "hidden": [gi for u in uis for gi in units[u]]}
         if pod is not None:
@@ -551,9 +584,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                 hid = [ui for q in pk[shown_p[-2] + 1:shown_p[-1]] for ui in pod_units[q]]
                 items.append(gap_item(hid, len(pk) - len(shown_p), "pods"))
                 continue
-            us = pod_units[pk[pi]]
-            for k in _pick(len(us), 2):
-                items.append(gap_item(us[1:-1], len(us) - 2, unit_word, pk[pi]) if k is None else unit_item(us[k]))
+            items.append(pod_item(pk[pi], pod_units[pk[pi]]))
     else:
         pick_u = _pick(len(units), 3 if su_mode else 4)
         shown_u = [u for u in pick_u if u is not None]
@@ -565,12 +596,27 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             items.append(unit_item(ui))
     storage = [c for c in n["classes"][1:] if "storage" in c["name"].lower()]
     other = [c for c in n["classes"][1:] if c not in storage]
+    def pairs_of(kind_, name_, k_, eps_):
+        # several leaf pairs of one service / border role: one box per pair (at most 4 drawn), endpoints spread
+        np_ = max(k_ // 2, 1) if dual else k_
+        if np_ < 2:
+            return None
+        tot_ = sum(int(c["count"]) for c in eps_)
+        tag = {"storage": "ST", "control": "CT"}.get(name_, "BD" if kind_ == "border" else name_[:2].upper())
+        shown_ = list(range(np_)) if np_ <= 4 else [0, 1, np_ - 1]
+        return [{"name": "%s-LP%02d" % (tag, i + 1),
+                 "label": ("%d %s" % (tot_ // np_ + (1 if i < tot_ % np_ else 0), "nodes")) if tot_ else ""}
+                for i in shown_], np_
     for name, k in svc.items():
         eps = storage if name == "storage" else other
-        items.append({"kind": "service", "name": name, "leaves": k, "w": 170,
+        pp_ = pairs_of("service", name, k, eps)
+        items.append({"kind": "service", "name": name, "leaves": k, "w": 170 if not pp_ else 170 * len(pp_[0]) + 20,
+                      "pairs": pp_,
                       "eps": ", ".join("%d %s" % (c["count"], c["name"].lower()) for c in eps) or name})
     if border:
-        items.append({"kind": "border", "leaves": border, "w": 170})
+        pp_ = pairs_of("border", "border", border, [])
+        items.append({"kind": "border", "leaves": border, "w": 170 if not pp_ else 170 * len(pp_[0]) + 20,
+                      "pairs": pp_})
     gap = 34 if pod_frames else 18      # room between pod frames
     pod_racks: Dict[int, List[str]] = {}
     pod_sus: Dict[int, List[int]] = {}
@@ -605,7 +651,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     lines: List[str] = []
     pod_sp: Dict[int, List[float]] = {}
     if pp:
-        y_ss, y_sp = 80, 210
+        y_ss, y_sp = 80, (262 if pod_frames else 210)
         # super-spines, in planes: spine block j of every pod (and services spine j) -> plane j
         nss, P, nsp = n["superspines"], n.get("ss_planes") or 1, n["superspines_per_plane"]
         span = sum(i["w"] for i in items) + gap * (len(items) - 1)
@@ -644,8 +690,18 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                       "(= its downlink bandwidth, non-blocking)" % (nsp, _gs(n.get("ss_speed") or n["up_speed"])),
                       10, MUTED, "end"))
         # pod bands over the leaves of each pod
-        out.append(_t(20, y_sp - 26, "Spine", 13, weight="600"))
-        out.append(_t(20, y_sp - 11, "x%d %s in %d pods" % (n["spines"], n["spine_model"], n["pods"]), 10, MUTED))
+        ss_links = "\u2191 spine -> super-spine links: %s x %s" % (
+            "{:,}".format(sum(l["links"] for l in n["links"] if l["tier"] == "spine-superspine")),
+            _gs(n.get("ss_speed") or n["up_speed"]))
+        if pod_frames:
+            # white backing so the tier label reads clear of the super-spine links behind it
+            out.append(_r(16, y_sp - 94, 640, 38, "#ffffff", "#ffffff", 0, 4, op=0.85))
+            out.append(_t(20, y_sp - 78, "Spine", 13, weight="600"))
+            out.append(_t(20, y_sp - 63, "x%d %s in %d pods · each pod frame below holds its spines, leaves "
+                          "and racks · %s" % (n["spines"], n["spine_model"], n["pods"], ss_links), 10, MUTED))
+        else:
+            out.append(_t(20, y_sp - 26, "Spine", 13, weight="600"))
+            out.append(_t(20, y_sp - 11, "x%d %s in %d pods" % (n["spines"], n["spine_model"], n["pods"]), 10, MUTED))
         segs: List[List[Any]] = []
         x = 20.0
         for it in items:
@@ -667,9 +723,13 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             col = SPINE_C if pd["kind"] == "compute" else SVC_C
             out.append(_r(xa, y_sp - 4, xb - xa, 54, col, col, 1.2, 8, op=0.06))
             rr = pod_racks.get(pd["pod"]) if pd["kind"] == "compute" else None
-            out.append(_t(xa + 8, y_sp + 8, "%s pod %d · %d spines%s" % (
-                "Compute" if pd["kind"] == "compute" else "Services", pd["pod"], pd["spines"],
-                (" · %s–%s" % (rr[0], rr[-1])) if rr else ""), 10, col, weight="700"))
+            if pod_frames:
+                out.append(_t(xa + 8, y_sp + 9, "Pod spines · %d x %s" % (pd["spines"], n["spine_model"]),
+                              10, col, weight="700"))
+            else:
+                out.append(_t(xa + 8, y_sp + 8, "%s pod %d · %d spines%s" % (
+                    "Compute" if pd["kind"] == "compute" else "Services", pd["pod"], pd["spines"],
+                    (" · %s–%s" % (rr[0], rr[-1])) if rr else ""), 10, col, weight="700"))
             out.append(_t(xb - 8, y_sp + 47, "%d down / %d up per spine" % (pd["spine_down"], pd["spine_up"]),
                           8, MUTED, "end"))
             ns_ = pd["spines"]
@@ -692,11 +752,10 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                     plane = min(si // max(pd["spines"] // P, 1), P - 1)
                 tg = plane_x.get(plane) or []
                 for sx in (tg[:1] + tg[-1:] if len(tg) > 2 else tg):
-                    lines.append(_l(bx + bw_ / 2, y_sp - 4, sx, y_ss + 28, "#94a3b8", 0.7, 0.7))
+                    lines.append(_l(bx + bw_ / 2, y_sp - (46 if pod_frames else 4), sx, y_ss + 28, "#94a3b8", 0.7, 0.7))
             pod_sp[key] = xs
-        out.append(_t(20, y_sp + 70, "\u2191 spine -> super-spine links: %d x %s" % (
-            sum(l["links"] for l in n["links"] if l["tier"] == "spine-superspine"),
-            _gs(n.get("ss_speed") or n["up_speed"])), 9, MUTED))
+        if not pod_frames:
+            out.append(_t(20, y_sp + 70, ss_links, 9, MUTED))
         sp_x = []
         y_sp_bot = y_sp + 40
     elif n.get("spines"):
@@ -735,7 +794,7 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
     if not pp:
         y_sp_bot = y_sp + 28
     # ---- leaf layer + racks
-    y_lf = y_sp + (150 if pod_frames else 120)
+    y_lf = y_sp + (140 if pod_frames else 120)
     lf_h = 30
     y_rk = y_lf + 120
     if pod_frames:
@@ -743,20 +802,32 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         frames: List[List[Any]] = []
         x = 20.0
         for it in items:
-            q = it.get("pod") if (it["kind"] == "compute" or it.get("in_pod")) else None
+            q = it.get("pod") if (it["kind"] != "gap" or it.get("in_pod")) else None
             if q is not None and frames and frames[-1][0] == q:
                 frames[-1][2] = x + it["w"]
             elif q is not None:
                 frames.append([q, x, x + it["w"]])
             x += it["w"] + gap
+        y_fr = y_sp - 46
         for q, xa, xb in frames:
-            out.append(_r(xa - 7, y_lf - 66, xb - xa + 14, y_rk + 146 - (y_lf - 66), SPINE_C, SPINE_C, 1.4, 10,
-                          dash="6 4", op=0.035))
-            rr, su_ = pod_racks.get(q) or [], pod_sus.get(q) or []
-            out.append(_t(xa + 2, y_lf - 50, "Compute pod %d%s%s" % (
-                q, (" · SU %d–%d (%d SUs)" % (su_[0], su_[-1], len(su_))) if len(su_) > 1 else
-                (" · SU %d" % su_[0]) if su_ else "",
-                (" · %s–%s · %d racks" % (rr[0], rr[-1], len(set(rr)))) if rr else ""), 11, SPINE_C, weight="700"))
+            pd = next((v for v in pp if v["pod"] == q), {"kind": "compute", "spines": 0, "roles": []})
+            fc = SPINE_C if pd["kind"] == "compute" else SVC_C
+            out.append(_r(xa - 9, y_fr, xb - xa + 18, y_rk + 92 - y_fr, fc, fc, 1.6, 10, dash="7 4", op=0.03))
+            # solid header strip: the pod name reads clear of the super-spine links passing behind it
+            out.append(_r(xa - 8, y_fr + 1, xb - xa + 16, 26, "#ffffff", "#ffffff", 0, 9))
+            out.append(_r(xa - 8, y_fr + 1, xb - xa + 16, 26, fc, fc, 0, 9, op=0.1))
+            if pd["kind"] == "compute":
+                rr, su_ = pod_racks.get(q) or [], pod_sus.get(q) or []
+                ttl = "Compute pod %d" % q
+                sub_ = " · ".join(v for v in (
+                    ("SU %d–%d" % (su_[0], su_[-1])) if len(su_) > 1 else ("SU %d" % su_[0]) if su_ else "",
+                    ("%s–%s · %d racks" % (rr[0], rr[-1], len(set(rr)))) if rr else "") if v)
+            else:
+                ttl = "Services pod %d" % q
+                sub_ = "%s leaf pairs" % ", ".join(r_ for r_ in pd.get("roles") or []) if pd.get("roles") else ""
+            out.append(_t(xa + 2, y_fr + 18, ttl, 13, fc, weight="700"))
+            if sub_:
+                out.append(_t(xb, y_fr + 18, sub_, 10, fc, "end", "600"))
     x = 20.0
     for it in items:
         w = it["w"]
@@ -773,7 +844,11 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             x += w + gap
             continue
         col = {"compute": "#0f766e", "service": SVC_C, "border": "#be123c"}[it["kind"]]
-        if it["kind"] == "compute" and it.get("su"):
+        if it.get("podsum"):
+            ps_ = it["podsum"]
+            head = "%d leaf %s (%d leaves)%s" % (ps_["pairs"], "pairs" if dual else "groups", ps_["leaves"],
+                                               ", 2 drawn" if ps_["pairs"] > 2 else "")
+        elif it["kind"] == "compute" and it.get("su"):
             head = "SU %d · %s–%s · %d racks · %d leaf pair%s" % (
                 it["su"], it["racks"][0]["rack"], it["racks"][-1]["rack"], len(it["racks"]), len(it["gs"]),
                 "" if len(it["gs"]) == 1 else "s")
@@ -784,6 +859,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             head = "%s leaf pair%s" % (it["name"].capitalize(), "s" if it["leaves"] > 2 else "")
         else:
             head = "Border leaf pair%s" % ("s" if it["leaves"] > 2 else "")
+        if it["kind"] != "compute" and it.get("pairs"):
+            head += " · %d pairs (%d leaves)%s" % (it["pairs"][1], it["leaves"],
+                                                   ", %d drawn" % len(it["pairs"][0]) if it["pairs"][1] > len(it["pairs"][0]) else "")
         out.append(_r(x, y_lf - 22, w, lf_h + 44, col, col, 1.2, 8, op=0.06))
         out.append(_t(x + 8, y_lf - 8, head, 10, col, weight="700"))
         # uplinks per leaf (1:1 with that leaf's downlinks)
@@ -797,15 +875,19 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             up = (b_.get("uplinks"), b_.get("up_speed"))
         if up[0] and n.get("spines"):
             sp_n = next((q["spines"] for q in pp if q["pod"] == it.get("pod")), n["spines"]) if pp else n["spines"]
-            out.append(_t(x + w / 2, y_lf - 30, "\u2191 %d x %s per leaf \u00b7 %d to each %sspine" % (
-                up[0], _gs(up[1]), up[0] // sp_n, "pod " if n.get("spines_per_pod") else ""),
-                9, INK, "middle", "600"))
+            out.append(_t(x + w / 2, y_lf - 30, ("\u2191 %d x %s per leaf \u00b7 %d per %sspine%s" if w < 260 and it["kind"] != "compute" else
+                                                 "\u2191 %d x %s per leaf \u00b7 %d to each %sspine%s") % (
+                up[0], _gs(up[1]), up[0] // sp_n, "pod " if n.get("spines_per_pod") and (w >= 260 or it["kind"] == "compute") else "",
+                (" \u00b7 pod: %s x %s to %d spines" % ("{:,}".format(it["podsum"]["uplinks"]), _gs(up[1]), sp_n))
+                if it.get("podsum") else ""), 9, INK, "middle", "600"))
         tgt = pod_sp.get(it.get("pod"), []) if pp else sp_x
-        if it["kind"] == "compute" and len(it["gs"]) > 1:
-            npair = len(it["gs"])
+        multi = it["gs"] if it["kind"] == "compute" and len(it["gs"]) > 1 else \
+            (it["pairs"][0] if it["kind"] != "compute" and it.get("pairs") else None)
+        if multi:
+            npair = len(multi)
             pw = (w - 16 - 16 * (npair - 1)) / float(npair)
             pair_c = []
-            for k_, g in enumerate(it["gs"]):
+            for k_, g in enumerate(multi):
                 px0 = x + 8 + k_ * (pw + 16)
                 nbx = 2 if dual else 1
                 bw = (pw - 20 * (nbx - 1)) / float(nbx)
@@ -821,8 +903,9 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
                         lines.append(_l(bx + bw / 2, y_lf, sx, y_sp_bot, LINE, 0.8, 0.9))
                 if dual:
                     out.append(_l(px0 + bw, y_lf + lf_h / 2, px0 + bw + 20, y_lf + lf_h / 2, col, 2, 1, "4 3"))
-                out.append(_t(px0 + pw / 2, y_lf + lf_h + 14, "%d %ss" % (g["nodes"], term.split()[-1]),
-                              8, MUTED, "middle"))
+                lbl_ = g["label"] if "label" in g else "%d %ss" % (g["nodes"], term.split()[-1])
+                if lbl_:
+                    out.append(_t(px0 + pw / 2, y_lf + lf_h + 14, lbl_, 8, MUTED, "middle"))
                 pair_c.append(cs)
             nb = 0
         else:
@@ -845,7 +928,26 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
         # endpoints
         if pair_c is None and it["kind"] == "compute":
             pair_c = [leaf_c]
-        if it["kind"] == "compute":
+        if pair_c and it["kind"] != "compute":
+            leaf_c = [c_ for pc in pair_c for c_ in pc]
+        if it.get("podsum"):
+            ps_ = it["podsum"]
+            bx_ = x + 10
+            out.append(_r(bx_, y_rk, w - 20, 52, "#ffffff", col, 1, 6, dash="4 3"))
+            rr_ = ps_["racks"]
+            txt_ = "%d racks%s · %s compute %ss%s" % (
+                len(rr_), (" (%s–%s)" % (rr_[0], rr_[-1])) if rr_ else "", "{:,}".format(ps_["nodes"]),
+                term.split()[-1], (" · SU %d–%d" % (ps_["sus"][0], ps_["sus"][-1])) if len(ps_["sus"]) > 1 else "")
+            out += _wrap(bx_ + 8, y_rk + 16, txt_, 56)
+            if ps_["others"]:
+                out.append(_t(x + w / 2, y_rk + 44, "+ " + ", ".join("%d %s" % (v, k.lower())
+                                                                     for k, v in ps_["others"].items()), 9, SVC_C, "middle"))
+            out.append(_t(x + w / 2, y_rk + 68, "up to %d x %s to each leaf · %s" % (
+                ps_["links_max"], _gs(int(comp["speed"])),
+                "port 1 to leaf A, port 2 to leaf B of its SU's pair" if dual else "to its leaf"), 8, INK, "middle", "600"))
+            for lc in [c_ for pc in (pair_c or []) for c_ in pc]:
+                lines.append(_l(x + w / 2, y_rk, lc, y_lf + lf_h, col, 1.1, 0.6))
+        elif it["kind"] == "compute":
             rs = it["racks"]
             mx = 8 if it.get("su") else 5
             shown = rs[:mx] if len(rs) <= mx else rs[:mx - 1]
@@ -899,19 +1001,22 @@ def frontend_svg(d: Dict[str, Any], title: str) -> str:
             nl = 2 if dual else 1
             if it["kind"] == "service":
                 svc_cls = storage if it["name"] == "storage" else other
-                per = " + ".join("%d x %s" % (c["count"] * c["ports"] // nl, _gs(int(c["speed"]))) for c in svc_cls)
+                # endpoints spread over the role's leaves: the busiest leaf's share
+                per = " + ".join("%d x %s" % (-(-c["count"] * c["ports"] // max(it["leaves"], 1)), _gs(int(c["speed"])))
+                                 for c in svc_cls)
             else:
                 be_ = [l for l in n.get("links", []) if l["tier"] == "border-edge"]
                 per = ("%d x %s" % (be_[0]["links"] // max(it["leaves"], 1), _gs(be_[0]["speed"]))) if be_ else ""
             if per:
                 out.append(_t(x + w / 2, y_rk + 56, per, 8, INK, "middle", "600"))
-                out.append(_t(x + w / 2, y_rk + 66, "to each leaf" if nl == 2 else "to the leaf", 8, MUTED, "middle"))
+                out.append(_t(x + w / 2, y_rk + 66, "to each leaf" if nl == 2 or it["leaves"] > 1 else "to the leaf",
+                              8, MUTED, "middle"))
             for lc in leaf_c:
                 lines.append(_l(x + w / 2, y_rk, lc, y_lf + lf_h, col, 1.1, 0.6))
         x += w + gap
 
     # ---- legend
-    y_lg = y_rk + (166 if pod_frames else 150)
+    y_lg = y_rk + (112 if pod_frames else 150)
     legend = []
     if dual:
         legend.append((PORT_A, "Port 1 -> leaf A"))
@@ -1099,16 +1204,19 @@ def inband_svg(d: Dict[str, Any]) -> str:
 
 def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
     lo = d["layout"]
-    cell, gap_y, left = 14, 10, 150
+    cell, gap_y, left = 14, 10, 210
     rows = sorted({r["row"] for r in lo["racks"]} | {r["row"] for r in lo["compute_rack_positions"]})
     shown = rows[:max_rows]
     racks = [dict(r, kind="compute") for r in lo["compute_rack_positions"]] + lo["racks"]
     ppm = cell / float(lo["options"]["rack_width_m"])          # pixels per metre: a network rack = one cell
     max_x = max(r.get("x_m", (r["slot"] - 1) * 0.6) + r.get("w_m", 0.6) for r in racks)
     w = max(int(left + max_x * ppm + 40), 760)
-    h = 70 + len(shown) * (cell + gap_y) + 60
+    h = 70 + len(shown) * (cell + gap_y) + 100
     col = {"compute": ("#e5e7eb", "#9ca3af"), "patch": ("#ccfbf1", "#0f766e"), "leaf": ("#ede9fe", "#6d28d9"),
-           "core": ("#ffedd5", "#c2410c")}
+           "core": ("#ffedd5", "#c2410c"), "be-spine": ("#ffedd5", "#c2410c"), "fe-spine": ("#dbeafe", "#1d4ed8"),
+           "svc-leaf": ("#dcfce7", "#15803d"), "storage": ("#fef3c7", "#b45309"), "control": ("#fce7f3", "#be185d"),
+           "storage-net": ("#fef9c3", "#a16207")}
+    unit = lo.get("unit") or "SU"
     out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
            'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" fill="#fff"/>'
            % (w, h, w, h),
@@ -1120,7 +1228,9 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
     for i, rw in enumerate(shown):
         y = 55 + i * (cell + gap_y)
         meta = info.get(rw, {})
-        label = "Row %d%s" % (rw, (" · SU %s" % meta["su"]) if meta.get("su") else (" · core" if meta.get("kind") == "core" else ""))
+        label = "Row %d%s" % (rw, (" · %s %s" % (unit, meta["su"])) if meta.get("su") else
+                              (" · %s" % meta["label"]) if meta.get("label") else
+                              (" · core" if meta.get("kind") == "core" else ""))
         out.append('<text x="20" y="%d" font-size="11" fill="%s">%s</text>' % (y + 11, MUTED, escape(label)))
         for r in by_row.get(rw, []):
             fill, stroke = col[r["kind"]]
@@ -1128,12 +1238,20 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
                        % (left + r["x_m"] * ppm, y, r["w_m"] * ppm - 2, cell, fill, stroke))
     y = 55 + len(shown) * (cell + gap_y) + 12
     lx = 20
-    for k, lab in (("compute", "Compute rack"), ("patch", "Shuffle / patch rack"), ("leaf", "SU leaf rack"),
-                   ("core", "Core rack (spines, shared)")):
+    present = {r["kind"] for r in racks}
+    legend = [(k, lab) for k, lab in (
+        ("compute", "Compute rack"), ("patch", "Shuffle / patch rack"), ("leaf", "%s leaf rack" % unit),
+        ("be-spine", "Back-end spine rack"), ("fe-spine", "Front-end spine rack"), ("svc-leaf", "Service pod leaf rack"),
+        ("storage", "Storage node rack"), ("control", "Control / head node rack"),
+        ("storage-net", "Storage network rack"), ("core", "Core rack")) if k in present]
+    for i, (k, lab) in enumerate(legend):
+        if i and i % 4 == 0:
+            y += 20
+            lx = 20
         fill, stroke = col[k]
         out.append('<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s" stroke="%s"/>' % (lx, y, fill, stroke))
         out.append('<text x="%d" y="%d" font-size="11" fill="%s">%s</text>' % (lx + 18, y + 10, INK, lab))
-        lx += 180
+        lx += 190
     more = " — first %d of %d rows shown" % (max_rows, len(rows)) if len(rows) > max_rows else ""
     out.append('<text x="20" y="%d" font-size="11" fill="%s">Hall about %g m x %g m%s</text>' % (
         y + 34, MUTED, lo["hall_m"][0], lo["hall_m"][1], more))

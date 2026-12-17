@@ -94,3 +94,43 @@ tr.hl td { background: #fffbeb; }
 /* Growth > Show results for: phase view note above the summary cards */
 .viewnote { background: #ecfdf5; border: 1px solid #86efac; color: #166534; border-radius: 8px;
   padding: 8px 12px; margin-bottom: 12px; font-size: 13px; font-weight: 500; }
+
+ol.guide { margin: 8px 0; padding-left: 22px; color: #374151; font-size: 13px; line-height: 1.45; }
+ol.guide li { margin: 4px 0; }
+input[readonly] { background: #f3f4f6; color: #374151; cursor: not-allowed; }
+.svg[data-zoom] { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 14px; background: #fff; }
+.svg[data-zoom] { max-width: 100%; box-sizing: border-box; }
+.svg[data-zoom] svg { max-width: none; border: none; margin: 0; transform-origin: 0 0; display: block; position: absolute; left: 0; top: 0; }
+.zbar { display: flex; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid var(--line); background: #f9fafb; border-radius: 6px 6px 0 0; }
+.zbar button { min-width: 30px; padding: 2px 8px; font-size: 13px; }
+.zbar .zpct { color: var(--muted); font-size: 12px; min-width: 44px; text-align: center; }
+.zbar button[data-z="full"] { margin-left: auto; }
+.zview { position: relative; overflow: hidden; touch-action: none; user-select: none; width: 100%; }
+.zview.pannable { cursor: grab; }
+.zview.dragging { cursor: grabbing; }
+.svg[data-zoom]:fullscreen { display: flex; flex-direction: column; background: #fff; border-radius: 0; }
+.svg[data-zoom]:fullscreen .zview { flex: 1; }
+
+/* Cabling tab: A end -> cables / shuffler -> B end cards */
+.ccard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+.chead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
+.chead span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.cflow { display: flex; align-items: stretch; gap: 0; overflow-x: auto; }
+.cend, .cshuf { flex: 0 0 210px; border: 1.5px solid #374151; border-radius: 8px; padding: 6px 8px; background: #f9fafb; font-size: 12px; }
+.cshuf { flex-basis: 190px; border-color: #b45309; background: #fffbeb; }
+.ctag { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.crole { font-weight: 700; font-size: 14px; }
+.cmod { font-weight: 600; }
+.cdet { color: #4b5563; }
+.cqty { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.cseg { flex: 1 1 160px; min-width: 150px; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; text-align: center; font-size: 12px; }
+.cseg .cline { height: 0; border-top: 3px solid #2563eb; margin: 4px 0; position: relative; }
+.cseg .cline::after { content: ""; position: absolute; right: -2px; top: -7px; border: 5px solid transparent; border-left: 8px solid #2563eb; }
+.cseg.shuf .cline { border-top-color: #b45309; border-top-style: dashed; }
+.cseg.shuf .cline::after { border-left-color: #b45309; }
+.cseg.harn .cline { border-top-color: #7c3aed; }
+.cseg.harn .cline::after { border-left-color: #7c3aed; }
+.cpart { color: #111827; }
+.ctot { margin-top: 8px; font-size: 13px; font-weight: 600; }
+.cwrap { margin-top: 10px; overflow-x: auto; border-top: 1px dashed var(--line); padding-top: 8px; }
+.cwrap svg { max-width: 100%; height: auto; border: none; }

@@ -11,7 +11,7 @@ backend:
   rail_optimized: true
   nic_media: dr          # dr (SMF) | sr (MMF) | aoc | dac
 frontend:
-  leaf: SSE-T8196
+  leaf: SSE-T8164
   spine: SSE-T8164
   border_leaves: 2
 storage:

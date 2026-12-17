@@ -17,7 +17,7 @@
     <fieldset>
       <legend>Project</legend>
       <label>Name <input name="project.name" value="AI Fabric"></label>
-      <label>Customer <input name="project.customer"></label>
+      <label>Customer <input name="project.customer" value="TG"></label>
     </fieldset>
 
     <fieldset>
@@ -93,7 +93,7 @@
       <label>Multiplane cabling
         <select name="backend.cabling"><option value="auto">shuffle (auto)</option><option value="harness">breakout harness per port</option></select></label>
       <label>Shuffle form
-        <select name="backend.shuffle_form"><option value="cassette">cassettes in patch racks + jumpers</option><option value="trunk">shuffler trunk cables (no patch racks)</option></select></label>
+        <select name="backend.shuffle_form"><option value="trunk">shuffler trunk cables (no patch racks)</option><option value="cassette">cassettes in patch racks + jumpers</option></select></label>
       <label class="tog"><input type="checkbox" name="backend.rail_optimized" checked> Rail-optimized</label>
       <div class="row">
         <label>SU alignment
@@ -120,7 +120,7 @@
         <label>Leaf placement
           <select name="frontend.leaf_scope"><option value="su" selected>back-end SU based (leaf pairs per SU)</option><option value="cluster">port optimized (fewest leaves, cluster-wide)</option></select></label>
         <label>Storage / control nodes
-          <select name="frontend.service_leaves"><option value="shared">on compute leaves</option><option value="dedicated">dedicated leaf pairs</option></select></label>
+          <select name="frontend.service_leaves"><option value="dedicated" selected>dedicated leaf pairs</option><option value="shared">on compute leaves</option></select></label>
       </div>
       <div class="row">
         <label>Edge routers <input name="frontend.edge_routers" type="number" min="0" value="0"></label>
@@ -132,8 +132,25 @@
       <legend><label class="tog"><input type="checkbox" name="storage.enabled" checked> Storage</label></legend>
       <div class="row">
         <label>Mode <select name="storage.mode"><option value="converged">converged (on front-end)</option><option value="dedicated">dedicated fabric</option></select></label>
-        <label>Storage nodes <input name="storage.nodes" type="number" min="0" value="8"></label>
+        <label>Sizing <select name="storage.sizing"><option value="fixed" selected>fixed node count</option><option value="per_gpu">from GB/s per GPU</option></select></label>
       </div>
+      <div class="row">
+        <label>Tier <select name="storage.tier"><option value="baseline">baseline: 0.5 / 0.25 GB/s per GPU</option><option value="good" selected>good: 1 / 0.5 GB/s per GPU</option><option value="high">high: 4 / 2 GB/s per GPU</option><option value="custom">custom</option></select></label>
+        <label>Storage nodes (fixed) <input name="storage.nodes" type="number" min="0" value="8"></label>
+      </div>
+      <div class="row">
+        <label>Read GB/s per GPU (custom) <input name="storage.read_gbps_per_gpu" type="number" min="0" step="0.05" value="1"></label>
+        <label>Write GB/s per GPU (custom) <input name="storage.write_gbps_per_gpu" type="number" min="0" step="0.05" value="0.5"></label>
+      </div>
+      <div class="row">
+        <label>Node read GB/s (sustained) <input name="storage.node_read_gbps" type="number" min="1" value="40"></label>
+        <label>Node write GB/s (sustained) <input name="storage.node_write_gbps" type="number" min="1" value="20"></label>
+      </div>
+      <div class="row">
+        <label>Min storage nodes <input name="storage.min_nodes" type="number" min="1" value="4"></label>
+        <label>Model size for checkpoints (B params, 0 = skip) <input name="storage.checkpoint_params_b" type="number" min="0" value="0"></label>
+      </div>
+      <p class="hint">Node GB/s is an assumption: use the storage vendor's sustained figure. See the Storage tab for the sizing and design guidelines.</p>
       <div class="row">
         <label>Ports / node <input name="storage.ports_per_node" type="number" min="1" value="2"></label>
         <label>Speed (G) <input name="storage.speed" type="number" value="400"></label>
@@ -197,6 +214,10 @@
         <label>Core racks per row <input name="layout.core_racks_per_row" type="number" min="1" placeholder="auto (match compute rows)"></label>
       </div>
       <label>Usable RU per rack <input name="layout.usable_ru" type="number" min="10" value="40"></label>
+      <div class="row">
+        <label>MMC-16 shuffler box RU <input name="layout.shuffle_box_ru" type="number" min="1" value="1"></label>
+        <label class="tog"><input type="checkbox" name="layout.boxes_in_leaf_racks"> Shuffler boxes fill free RU in leaf racks first</label>
+      </div>
     </fieldset>
 
     <fieldset>
@@ -219,6 +240,7 @@
     <div class="dl" id="dl" hidden>
       Download:
       <button data-fmt="xlsx">Excel BOM</button>
+      <button data-fmt="bom-summary">BOM summary (.xlsx)</button>
       <button data-fmt="csv">CSV</button>
       <button data-fmt="md">Design doc (.md)</button>
       <button data-fmt="json">JSON</button>

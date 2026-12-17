@@ -3,7 +3,7 @@
 GET  /                      web UI
 GET  /api/catalog           platforms + switches
 POST /api/design            body = design config (JSON) -> design JSON + SVGs + markdown
-POST /api/export/<fmt>      fmt = xlsx | csv | md | json -> file download
+POST /api/export/<fmt>      fmt = xlsx | bom-summary | csv | md | json -> file download
 POST /api/export/topology-<pdf|pptx>[?nets=backend,oob]   topology diagrams as a PDF or PowerPoint
 GET  /login                 sign-in page (when users exist in the user file)
 GET  /api/session           {"auth": bool, "user": name|null, "display": str}
@@ -27,7 +27,7 @@ from .design import DEFAULTS, run_design
 from .export import file_stem
 from .export.report import bom_csv, to_json, to_markdown
 from .export.svg import all_svgs
-from .export.xlsx import to_xlsx
+from .export.xlsx import bom_summary_xlsx, to_xlsx
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 STATIC = {".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css",
@@ -210,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(422, json.dumps({"ok": False, "error": d["error"]}))
         if path == "/api/design":
             d["svgs"] = all_svgs(d)
+            from .cabling import cabling_plan
+            d["cabling"] = cabling_plan(d)
             d["markdown"] = to_markdown(d)
             if d["networks"]["backend"].get("enabled"):
                 from .portmap import preview
@@ -248,13 +250,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(501, json.dumps({"error": str(e)}))
             fname = "%s-topology.%s" % (slug, m.group(1))
             return self._send(200, body, ctype, {"Content-Disposition": 'attachment; filename="%s"' % fname})
-        m = re.match(r"^/api/export/(xlsx|csv|md|json)$", path)
+        m = re.match(r"^/api/export/(xlsx|bom-summary|csv|md|json)$", path)
         if m:
             fmt = m.group(1)
             slug = file_stem(d["config"])
             body, ctype, fname = {
                 "xlsx": (lambda: to_xlsx(d), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          "%s-bom.xlsx" % slug),
+                "bom-summary": (lambda: bom_summary_xlsx(d),
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "%s-bom-summary.xlsx" % slug),
                 "csv": (lambda: bom_csv(d), "text/csv", "%s-bom.csv" % slug),
                 "md": (lambda: to_markdown(d), "text/markdown", "%s-design.md" % slug),
                 "json": (lambda: to_json(d), "application/json", "%s-design.json" % slug),

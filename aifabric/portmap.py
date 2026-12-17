@@ -27,7 +27,7 @@ NIC_COLS = ["cable_id", "plane", "su", "rack", "node", "gpu", "nic", "nic_port",
             "leaf", "leaf_port", "nic_optic", "nic_harness", "leaf_optic", "leaf_harness", "cable",
             "shuffle", "shuffle_in", "shuffle_out", "leaf_conn"]
 FAB_COLS = ["cable_id", "plane", "tier", "a_device", "a_port", "b_device", "b_port", "speed_g",
-            "a_optic", "a_harness", "b_optic", "b_harness", "cable"]
+            "a_optic", "a_harness", "b_optic", "b_harness", "cable", "shuffle"]
 
 
 def _pname(idx0: int, split: int, base: int = 0) -> str:
@@ -110,13 +110,21 @@ class BackendPortMap:
             fb = MEDIA_FIBER.get(self.nl["media"], "SMF")
             self.nl_parts = {"a_optic": shuffle_end_part(self.nl["a"], self.nl["media"]), "a_harness": "",
                              "b_optic": shuffle_end_part(self.nl["b"], self.nl["media"]), "b_harness": "",
-                             "cable": ("shuffler trunk %s %s (MPO-12 -> %s)" % (self.sh["size"], fb, self.sh["sw_conn"])
+                             "cable": ("MMC-16 to 2x MPO-8 %s Y cable -> shuffler box %s -> MMC-16 straight cable" % (
+                                           fb, self.sh["size"]) if self.sh.get("form") == "box" else
+                                       "MMC-16 to 2x MPO-8 %s Y cable (2 trays -> leaf port)" % fb
+                                       if self.sh.get("form") == "ydirect" else
+                                       "shuffler trunk %s %s (MPO-12 -> %s)" % (self.sh["size"], fb, self.sh["sw_conn"])
                                        if self.sh.get("form") == "trunk" else
                                        "MPO-12 %s jumper -> shuffle %s -> %s jumper" % (fb, self.sh["size"],
                                                                                        self.sh["sw_conn"]))}
         else:
             self.nl_parts = _parts(self.nl, style)
+        self.fsh = self.ls.get("fabric_shuffle") if self.ls else None
         self.ls_parts = _parts(self.ls, style) if self.ls else None
+        if self.fsh:
+            self.ls_parts = {"a_optic": "", "a_harness": "", "b_optic": "", "b_harness": "",
+                             "cable": "MMC-16 shuffler cable %s" % self.fsh["size"]}
         self.ss_parts = _parts(self.ss, style) if self.ss else None
         pl = self.pl
         self.rail_opt = bool(d["config"]["backend"].get("rail_optimized", True))
@@ -180,7 +188,16 @@ class BackendPortMap:
                     n += 1
                     q = self.nl_parts
                     shx = ["", "", "", ""]
-                    if self.sh:
+                    if self.sh and self.sh.get("form") in ("box", "ydirect"):
+                        T, jj, su_ = self.sh["group_nodes"], j % self.su_nodes, self.su_of_node(j)
+                        if self.sh["form"] == "ydirect":    # Y cable id, its MPO-8 leg, straight to the leaf
+                            shx = ["Y-SU%d-R%d-G%d-%03d" % (su_, r + 1, g + 1, jj // 2 + 1), jj % 2 + 1, "", 1]
+                        else:
+                            lpl = self.sh["lanes_per_leg"]
+                            out = leg * self.sh["outs_per_plane"] + (jj % T) * lpl // self.sh["leaf_conn_lanes"]
+                            shx = ["SH-SU%d-R%d-G%d-%03d" % (su_, r + 1, g + 1, jj // T + 1),
+                                   (jj % T) // 2 + 1, out + 1, 1]
+                    elif self.sh:
                         k = self.sh["nic_conns"]
                         jj = j % self.su_nodes
                         shx = ["SH-SU%d-R%d-G%d-%03d" % (self.su_of_node(j), r + 1, g + 1, jj // k + 1),
@@ -214,9 +231,11 @@ class BackendPortMap:
                         spine = "P%d-POD%d-S%02d" % (p + 1, pod + 1, k + 1)
                         idx = li % pl["leaves_per_pod"]
                     n += 1
+                    shc = ("LS-P%d-%03d-U%02d" % (p + 1, li // self.fsh["k"] + 1, k // fu + 1)
+                           if self.fsh else "")
                     yield ["BE-F%07d" % n, p + 1, "leaf-spine", self.leaf_name(p, li), _pname(k, fu, base),
                            spine, _pname(idx, fs), self.up_speed, q["a_optic"], q["a_harness"], q["b_optic"],
-                           q["b_harness"], q["cable"]]
+                           q["b_harness"], q["cable"], shc]
         if pl["tiers"] == 3:
             q = self.ss_parts
             half = pl["spine_ports"] // 2
@@ -239,7 +258,7 @@ class BackendPortMap:
                                    "P%d-POD%d-S%02d" % (p + 1, pod + 1, k + 1), _pname(half + m, fa),
                                    "P%d-SS%d-%02d" % (p + 1, k + 1, ssi + 1), _pname(pod * lpp + jj, fb),
                                    self.up_speed, q["a_optic"], q["a_harness"], q["b_optic"], q["b_harness"],
-                                   q["cable"]]
+                                   q["cable"], ""]
 
     # ---- checks -------------------------------------------------------------
     def counts(self) -> Dict[str, int]:
@@ -265,19 +284,35 @@ class BackendPortMap:
             if row[18]:
                 # a shuffle output feeds exactly one leaf connector; an input takes exactly one NIC port
                 sh_out.setdefault((row[18], row[20]), set()).add((row[11], row[12].split("/")[0], row[21]))
-                sh_in.setdefault((row[18], row[19]), set()).add((row[4], row[6], row[7]))
+                sh_in.setdefault((row[18], row[19]), set()).add(
+                    (row[4], row[6]) if self.sh.get("form") == "box" else (row[4], row[6], row[7]))
             key = (row[11], row[12])
             dup += key in seen
             seen.add(key)
             over += int(str(row[12]).split("/")[0]) > lim_leaf
         n_fab = 0
+        fcab: Dict[str, List[set]] = {}
         for row in self.fabric_rows():
             n_fab += 1
+            if row[13]:
+                c = fcab.setdefault(row[13], [set(), set(), set(), set()])
+                c[0].add((row[3], row[4].split("/")[0]))         # leaf connectors in
+                c[1].add((row[5], row[6].split("/")[0]))         # spine connectors out
+                c[2].add(row[3])
+                c[3].add(row[5])
             for key in ((row[3], row[4]), (row[5], row[6])):
                 dup += key in seen
                 seen.add(key)
         exp = self.counts()
-        bad_sh = sum(len(v) != 1 for v in sh_out.values()) + sum(len(v) != 1 for v in sh_in.values())
+        # a box input is one Y cable: the same NIC port on up to 2 trays
+        cap_in = 2 if self.sh and self.sh.get("form") == "box" else 1
+        bad_sh = sum(len(v) != 1 for v in sh_out.values()) + sum(not 1 <= len(v) <= cap_in for v in sh_in.values())
+        if self.fsh:
+            kk = self.fsh["k"]
+            # a cable: at most k leaf ports in (one per leaf), exactly k spine ports out (one per spine)
+            bad_sh += sum(len(c[0]) != len(c[2]) or len(c[0]) > kk or len(c[1]) != kk or len(c[3]) != kk
+                          for c in fcab.values())
+            bad_sh += len(fcab) != self.fsh["count"]
         n_sh = len({key[0] for key in sh_out})
         ok = dup == 0 and over == 0 and n_nic == exp["nic_leaf"] and n_fab == exp["fabric"] and bad_sh == 0 and \
             (not self.sh or n_sh == self.sh["count"])

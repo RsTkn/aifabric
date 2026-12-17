@@ -128,6 +128,34 @@ def items_for_shuffle(lg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[st
         items.append({"section": "Optics", "network": net, "part": pb, "qty": lg["b_total"],
                       "description": "%s transceiver, one MPO-12 (DR4) per 4 lanes; legs merged in the shuffle" % (
                           fmt_speed(int(b["port_speed"]))), "notes": where + " — leaf side"})
+    if sh.get("form") in ("box", "ydirect"):
+        if pa:
+            items[0]["description"] = "%s transceiver, dual MPO-8 (one per NIC port)" % fmt_speed(int(a["port_speed"]))
+        if sh["form"] == "ydirect":
+            items.append({"section": "Cables", "network": net, "part": "MMC-16 to 2x MPO-8 %s Y cable" % fiber,
+                          "description": "Same NIC port (rail) on 2 trays (MPO-8 each) straight to one CPO leaf "
+                                         "MMC-16 port, length per floor plan", "qty": sh["count"],
+                          "notes": where + " — tray to leaf", "len_kind": "trunk"})
+        else:
+            items += [
+                {"section": "Cables", "network": net,
+                 "part": "MMC-16 shuffler box %s (%dx MMC-16 tray side to %dx MMC-16 leaf side, %s)" % (
+                     sh["size"], sh["nic_conns"], sh["sw_conns"], fiber),
+                 "description": "One rail of %d trays (%d Y cables) in; one MMC-16 per plane of that rail out" % (
+                     sh["group_nodes"], sh["nic_conns"]), "qty": sh["count"], "notes": where},
+                {"section": "Cables", "network": net, "part": "MMC-16 to 2x MPO-8 %s Y cable" % fiber,
+                 "description": "Same NIC port (rail) on 2 trays (MPO-8 each) to one shuffler box input, "
+                                "length per floor plan", "qty": sh["nic_jumpers"], "notes": where + " — tray side",
+                 "len_kind": "nic"},
+                {"section": "Cables", "network": net, "part": "MMC-16 to MMC-16 %s straight cable" % fiber,
+                 "description": "Shuffler box output to CPO leaf MMC-16 port, one per box output, length per "
+                                "floor plan", "qty": sh["sw_jumpers"], "notes": where + " — leaf side",
+                 "len_kind": "sw"}]
+        warns = []
+        if b["cage"] == "CPO":
+            warns.append("NOTE: %s: co-packaged optics side needs external laser source (ELS) modules — "
+                         "confirm the ELS count per switch with Supermicro." % where)
+        return items, warns
     if sh.get("form") == "trunk":
         items.append({"section": "Cables", "network": net,
                       "part": "Shuffler trunk cable %s (%dx MPO-12 NIC side to %dx %s leaf side, %s)" % (
@@ -166,6 +194,19 @@ def items_for_link_group(lg: Dict[str, Any], style: str = "2xdr4") -> Tuple[List
     """Return (line items, warnings) for every plane of the link group."""
     if lg.get("shuffle"):
         return items_for_shuffle(lg)
+    if lg.get("fabric_shuffle"):
+        fs, net = lg["fabric_shuffle"], lg["network"]
+        fiber = MEDIA_FIBER.get(lg["media"], "SMF")
+        where = "%s %s (shuffle)" % (net, lg["tier"])
+        return ([{"section": "Cables", "network": net,
+                  "part": "MMC-16 shuffler cable %s (%dx MMC-16 leaf side to %dx MMC-16 spine side, %s)" % (
+                      fs["size"], fs["k"], fs["k"], fiber),
+                  "description": "Same uplink port of %d leaves to the same port of %d spines; each 1.6T port runs "
+                                 "as %d x %s, length per floor plan" % (fs["k"], fs["k"], fs["k"],
+                                                                       fmt_speed(fs["leg_speed"])),
+                  "qty": fs["count"], "notes": where, "len_kind": "leaf-spine"}],
+                ["NOTE: %s: co-packaged optics side needs external laser source (ELS) modules — confirm the ELS "
+                 "count per switch with Supermicro." % where])
     m = lg["multiplier"]
     a, b, media, n, speed = lg["a"], lg["b"], lg["media"], lg["links"], lg["speed"]
     qa = lg.get("a_total", lg["a_ports"] * m)

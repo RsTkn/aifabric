@@ -49,7 +49,7 @@ def to_markdown(d: Dict[str, Any]) -> str:
         rows.append(["Spares", "%s (not in the switch total)" % "{:,}".format(br["spares"]["switches"]),
                      "{:,}".format(br["spares"]["optics"]), "{:,}".format(br["spares"]["cables"])])
         L.append("\nSwitches, optics and cables by network and role (spares on the last row):\n")
-        L.append(_table(["Network", "Switches by role", "Optics by link", "Cables by link"], rows))
+        L.append(_table(["Network", "Switches by role (model)", "Optics by link", "Cables by link"], rows))
 
     be = nets["backend"]
     if be.get("enabled"):
@@ -101,6 +101,8 @@ def to_markdown(d: Dict[str, Any]) -> str:
         if not n.get("enabled"):
             L.append("Not included.")
             continue
+        if key == "storage" and n.get("plan"):
+            L += _storage_plan(n["plan"])
         if n.get("mode") == "converged":
             L.append("Converged onto the front-end fabric (%d storage nodes)." % n["nodes"])
             continue
@@ -212,3 +214,38 @@ def bom_csv(d: Dict[str, Any]) -> str:
 
 def to_json(d: Dict[str, Any]) -> str:
     return json.dumps(d, indent=2, default=str)
+
+
+def _g(v):
+    return "{:,.0f}".format(v) if v >= 100 else ("%.2f" % v).rstrip("0").rstrip(".")
+
+
+def _storage_plan(p):
+    """Storage sizing from the per-GPU bandwidth target, plus the design guidelines."""
+    L = ["### Storage sizing", "",
+         ("Storage nodes sized from the %s tier (%s)." % (p["tier"], p["tier_use"])) if p["sizing"] == "per_gpu"
+         else "Fixed storage node count; checked against the target.", ""]
+    rows = [
+        ["Target per GPU (read / write)", "%s / %s GB/s" % (_g(p["read_gbps_per_gpu"]), _g(p["write_gbps_per_gpu"]))],
+        ["Cluster target (read / write)", "%s / %s GB/s for %s GPUs" % (_g(p["need_read_gbps"]), _g(p["need_write_gbps"]),
+                                                                       "{:,}".format(p["gpus"]))],
+        ["Per storage node (read / write, sustained)", "%s / %s GB/s; NIC line rate %s GB/s" % (
+            _g(p["node_read_gbps"]), _g(p["node_write_gbps"]), _g(p["node_link_gbps"]))],
+        ["Nodes needed (read / write / minimum)", "%d / %d / %d" % (p["nodes_by_read"], p["nodes_by_write"], p["min_nodes"])],
+        ["Storage nodes", str(p["nodes"])],
+        ["Delivered (read / write)", "%s / %s GB/s = %s / %s GB/s per GPU" % (
+            _g(p["delivered_read_gbps"]), _g(p["delivered_write_gbps"]),
+            _g(p["delivered_read_per_gpu"]), _g(p["delivered_write_per_gpu"]))],
+        ["Network ceiling per GPU", "%s GB/s (%s, line rate)" % (_g(p["nic_ceiling_per_gpu"]), p["nic"])],
+    ]
+    ck = p.get("checkpoint")
+    if ck:
+        rows.append(["Checkpoint", "%sB params x %s B = %s TB; write %s s, restore %s s" % (
+            _g(ck["params_b"]), _g(ck["bytes_per_param"]), _g(ck["size_tb"]), ck["write_s"], ck["restore_s"])])
+    L.append(_table(["Parameter", "Value"], rows))
+    for w in p["warnings"]:
+        L.append("\n> **Warning:** " + w)
+    L += ["", "### Storage design guidelines", ""]
+    L += ["%d. **%s.** %s" % (i + 1, h, t) for i, (h, t) in enumerate(p["guidelines"])]
+    L.append("")
+    return L

@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from ..cabling import end_role
 
 HDR_FILL = PatternFill("solid", fgColor="1F2937")
 HDR_FONT = Font(bold=True, color="FFFFFF")
@@ -141,19 +142,23 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
 
     lo = d.get("layout")
     if lo and "options" in lo:
-        _sheet(wb, "Layout", ["Row", "Kind", "SU", "Compute racks", "Network racks"],
-               [[r["row"], r["kind"], r["su"] or "", r["compute_racks"], r["network_racks"]] for r in lo["rows"]] +
+        _sheet(wb, "Layout", ["Row", "Kind", lo.get("unit") or "SU", "Compute racks", "Network racks", "Node racks"],
+               [[r["row"], r.get("label") or r["kind"], r["su"] or "", r["compute_racks"], r["network_racks"],
+                 r.get("node_racks", 0)] for r in lo["rows"]] +
                [[], ["Hall (m)", "%g x %g" % tuple(lo["hall_m"])], ["Compute racks", lo["compute_racks"]],
-                ["Patch (shuffle) racks", lo["patch_racks"]], ["Leaf racks", lo["leaf_racks"]],
-                ["Core racks", lo["core_racks"]]] +
+                ["Patch (shuffle) racks", lo["patch_racks"]], ["%s leaf racks" % (lo.get("unit") or "SU"), lo["leaf_racks"]],
+                ["Back-end spine racks", lo.get("be_spine_racks", 0)], ["Front-end spine racks", lo.get("fe_spine_racks", 0)],
+                ["Service pod leaf racks", lo.get("svc_leaf_racks", 0)], ["Storage network racks", lo.get("storage_net_racks", 0)],
+                ["Storage node racks (%d nodes)" % lo.get("storage_nodes", 0), lo.get("storage_racks", 0)],
+                ["Control / head node racks (%d nodes)" % lo.get("control_nodes", 0), lo.get("control_racks", 0)]] +
                [[k, ", ".join("%g" % x for x in v) if isinstance(v, list) else v] for k, v in lo["options"].items()],
-               [16, 12, 6, 14, 14])
+               [36, 24, 8, 14, 14, 12])
         rows = []
         for rk in lo["racks"]:
             for dv in rk["devices"]:
                 rows.append([rk["rack"], rk["kind"], rk["row"], rk["slot"], rk["su"] or "", dv["u"], dv["ru"],
                              dv["name"], dv["model"]])
-        _sheet(wb, "Rack elevations", ["Rack", "Kind", "Row", "Slot", "SU", "U (bottom)", "RU", "Device", "Model"],
+        _sheet(wb, "Rack elevations", ["Rack", "Kind", "Row", "Slot", lo.get("unit") or "SU", "U (bottom)", "RU", "Device", "Model"],
                rows, [16, 8, 6, 6, 6, 10, 5, 22, 16])
         bins = sorted({float(b) for v in lo["cable_lengths"].values() for b in v})
         kinds = list(lo["cable_lengths"])
@@ -234,11 +239,13 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
     cab = []
     for n in nets.values():
         for lg in n.get("links", []):
-            cab.append([lg["network"], lg["tier"], lg["note"], lg["a"]["model"], lg["a"]["cage"],
-                        lg["b"]["model"], lg["b"]["cage"], lg["speed"], lg["media"].upper(), lg["links"],
+            cab.append([lg["network"], lg["tier"], lg["note"], end_role(lg["a"], lg["network"]), lg["a"]["model"],
+                        lg["a"]["cage"], end_role(lg["b"], lg["network"]), lg["b"]["model"], lg["b"]["cage"],
+                        lg["speed"], lg["media"].upper(), lg["links"],
                         lg["multiplier"], lg["links"] * lg["multiplier"], lg["a_ports"] * lg["multiplier"],
                         lg["b_ports"] * lg["multiplier"]])
-    _sheet(wb, "Cabling", ["Network", "Tier", "Class", "A end", "A cage", "B end", "B cage", "Speed (G)", "Media",
+    _sheet(wb, "Cabling", ["Network", "Tier", "Class", "A end role", "A end", "A cage", "B end role", "B end", "B cage",
+                           "Speed (G)", "Media",
                            "Links/plane", "Planes", "Links total", "A ports", "B ports"], cab)
 
     wsc = _sheet(wb, "Validation", ["Check", "Result", "Detail"],
@@ -246,6 +253,66 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
     for r in range(2, wsc.max_row + 1):
         wsc.cell(row=r, column=2).fill = PASS_FILL if wsc.cell(row=r, column=2).value == "PASS" else FAIL_FILL
 
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def bom_summary_xlsx(d: Dict[str, Any]) -> bytes:
+    """Workbook with just the web UI's "BOM summary" tab: switches by role, optics and cables by link, per network.
+    Each network is a block of rows with three side-by-side (item, qty) column pairs, a Total row when a column
+    has more than one item, then a Spares row and an All-networks row, as on the web tab."""
+    br = d["summary"].get("by_role") or {"rows": [], "spares": {"switches": 0, "optics": 0, "cables": 0}}
+    keys = ("switches", "optics", "cables")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "BOM summary"
+    ws.append([d["config"]["project"]["name"] + " \u2014 BOM summary"])
+    ws["A1"].font = Font(bold=True, size=15)
+    ws.append(["Generated", d["generated"]])
+    note = "Role counts exclude spares; the Spares row brings optics and cables to the summary totals."
+    if d.get("view"):
+        from .svg import view_note
+        note = view_note(d) + ". " + note
+    ws.append([note])
+    ws.append([])
+    hdr = ["Network", "Switch role (model)", "Qty", "Optics link", "Qty", "Cables link", "Qty"]
+    ws.append(hdr)
+    hr = ws.max_row
+    for c in ws[hr]:
+        c.fill, c.font = HDR_FILL, HDR_FONT
+    bold = Font(bold=True)
+    for r in br["rows"]:
+        cols = [list(r[k]) for k in keys]
+        n = max(len(c) for c in cols) or 1
+        for i in range(n):
+            line = [r["label"] if i == 0 else ""]
+            for c in cols:
+                line += [c[i]["role"], c[i]["qty"]] if i < len(c) else ["", ""]
+            ws.append(line)
+        ws.cell(row=ws.max_row - n + 1, column=1).font = bold
+        if any(len(c) > 1 for c in cols):
+            line = [""]
+            for k, c in zip(keys, cols):
+                line += ["Total", r[k + "_total"]] if len(c) > 1 else ["", ""]
+            ws.append(line)
+            for col in range(2, 8):
+                ws.cell(row=ws.max_row, column=col).font = bold
+    sp = br["spares"]
+    ws.append(["Spares", "Spares (not in the switch total)", sp["switches"], "Spares", sp["optics"],
+               "Spares", sp["cables"]])
+    tot = {k: sum(r[k + "_total"] for r in br["rows"]) for k in keys}
+    ws.append(["All networks", "Total", tot["switches"], "Total incl. spares", tot["optics"] + sp["optics"],
+               "Total incl. spares", tot["cables"] + sp["cables"]])
+    for col in range(1, 8):
+        ws.cell(row=ws.max_row, column=col).font = bold
+    for col, w in zip("ABCDEFG", (22, 40, 10, 30, 10, 30, 10)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=hr + 1, min_col=3, max_col=7):
+        for c in row:
+            if isinstance(c.value, int):
+                c.number_format = "#,##0"
+    ws.freeze_panes = ws.cell(row=hr + 1, column=1)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

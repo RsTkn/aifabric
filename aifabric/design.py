@@ -24,29 +24,41 @@ DEFAULTS: Dict[str, Any] = {
     # uplink_speed: auto | native | match (break uplinks out to endpoint speed for more radix)
     # optics_style: 2xdr4 (twin MPO-12) | dr8 (MPO-16) for 8-lane point-to-point links
     # cabling: auto | shuffle | harness — multiplane NIC-to-leaf cabling (auto = shuffle cassettes when possible)
-    # shuffle_form: cassette (patch-panel cassettes + jumpers) | trunk (shuffler trunk cable, no rack space)
+    # shuffle_form: trunk (shuffler trunk cable, no rack space; default) | cassette (patch-panel cassettes + jumpers)
+    # fabric_cabling: auto | harness — CPO leaf uplinks split k ways use k x k MMC-16 leaf-spine shuffler cables (auto)
+    # shuffle_box: auto | N — CPO (MMC-16) leaves with 2-NIC OSFP cages: an N x N MMC-16 shuffler box per 2N trays of
+    #   one rail: MMC-16 to 2x MPO-8 Y cable joins one NIC port on 2 trays, a box takes N Y cables (2N trays), straight
+    #   MMC-16 cable box -> leaf (0 = off). auto = 4x4 (8 trays) at 4 and 8 planes; at 2 planes the Y cable goes
+    #   straight to the leaf (no box)
     # uplink_speed may also be a number (e.g. 800): break leaf uplinks out to exactly that speed
     "backend": {"enabled": True, "leaf": None, "spine": None, "superspine": None, "cabling": "auto",
-                "shuffle_form": "cassette",
+                "shuffle_form": "trunk", "shuffle_box": "auto",
                 "planes": "auto", "plane_mode": "auto", "uplink_speed": "auto",
                 "oversubscription": 1.0, "rail_optimized": True,
                 "nic_media": "dr", "fabric_media": "dr", "speed": None, "optics_style": "2xdr4"},
     # scalable unit: align = rack (round SU down to whole racks) | node; racks_per_su forces a size
     "su": {"align": "rack", "racks_per_su": None},
     # leaf_scope: su (default: back-end SU based — front-end leaves per back-end SU, racked with the SU's back-end
-    #   leaves) | cluster (port optimized — pack endpoints onto the fewest leaves). service_leaves: shared (storage / control nodes on compute leaves) |
-    #   dedicated (their own leaf pairs). edge_routers: external routers on the border leaves (links in the BOM).
-    "frontend": {"enabled": True, "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
+    #   leaves) | cluster (port optimized — pack endpoints onto the fewest leaves). service_leaves: dedicated (default; storage / control nodes on their own leaf pairs) |
+    #   shared (on the compute leaves). edge_routers: external routers on the border leaves (links in the BOM).
+    "frontend": {"enabled": True, "leaf": "SSE-T8164", "spine": "SSE-T8164", "oversubscription": 1.0,
                  "dual_homed": True, "nic_media": "dr", "fabric_media": "dr", "border_leaves": 2,
-                 "leaf_scope": "su", "service_leaves": "shared", "edge_routers": 0,
+                 "leaf_scope": "su", "service_leaves": "dedicated", "edge_routers": 0,
                  "edge_links_per_border": 1, "edge_speed": 400,
                  "extra_endpoints": [
                      {"name": "Head / login / service nodes", "count": 4, "ports": 2, "speed": 200,
                       "cage": "QSFP112", "lane_gbps": 100}]},
+    # sizing: fixed (default) = use "nodes" as given | per_gpu = storage nodes from a per-GPU bandwidth target (tier, or custom GB/s per GPU)
+    #   and the sustained GB/s one storage node delivers (node_read_gbps / node_write_gbps: an assumption, use the
+    #   storage vendor's figure). checkpoint_params_b: model size in billions of
+    #   parameters (0 = skip) for checkpoint write / restore times.
     "storage": {"enabled": True, "mode": "converged", "nodes": 8, "ports_per_node": 2, "speed": 400,
                 "cage": "QSFP112", "lane_gbps": 100, "model": "Storage node NIC",
-                "leaf": "SSE-T8196", "spine": "SSE-T8164", "oversubscription": 1.0,
-                "nic_media": "dr", "fabric_media": "dr", "nodes_per_rack": 8},
+                "leaf": "SSE-T8164", "spine": "SSE-T8164", "oversubscription": 1.0,
+                "nic_media": "dr", "fabric_media": "dr", "nodes_per_rack": 8,
+                "sizing": "fixed", "tier": "good", "read_gbps_per_gpu": 1.0, "write_gbps_per_gpu": 0.5,
+                "node_read_gbps": 40.0, "node_write_gbps": 20.0, "min_nodes": 4,
+                "checkpoint_params_b": 0, "checkpoint_bytes_per_param": 16},
     # scheme: flat (OOB leaves in compute racks + one aggregation pair) | tiered (rack-integrated access in
     #   compute racks -> compute aggregation pairs; one access switch per network rack -> network aggregation
     #   pairs; both into an OOB core pair)
@@ -172,7 +184,12 @@ def shuffle_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], pla
       pluggable: 4 planes 2x2, 8 planes 4x4      CPO MMC-16: 4 planes 2x4, 8 planes 4x8
     """
     mode = (b.get("cabling") or "auto").lower()
-    if S < 2 or mode == "harness":
+    if mode == "harness":
+        return None
+    box = box_spec(b, cl, nic, plane, G, S)
+    if box and box.get("fits"):
+        return box
+    if S < 2:
         return None
     if plane["tiers"] < 2 or plane["rails_per_leaf"] > 1 or not b.get("rail_optimized", True):
         return None
@@ -202,11 +219,90 @@ def shuffle_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], pla
         per_rail_group += ceil_div(n_i, k)
     rails = int(nic["count"]) // G
     count = per_rail_group * rails * G
-    form = str(b.get("shuffle_form") or "cassette").lower()
-    return {"size": "%dx%d" % (S, k), "form": "trunk" if form == "trunk" else "cassette",
+    form = str(b.get("shuffle_form") or "trunk").lower()
+    return {"box_unfit": box["need"] if box else None, "size": "%dx%d" % (S, k), "form": "trunk" if form == "trunk" else "cassette",
             "sw_conns": S, "nic_conns": k, "sw_conn": sw_conn, "lanes_per_leg": lpl,
             "count": count, "nic_jumpers": nodes * int(nic["count"]), "sw_jumpers": count * S,
             "leaf_conn_lanes": ls, "conns_per_leaf_port": lp // ls, "group_nodes": k}
+
+
+def box_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], plane: Dict[str, Any],
+             G: int, S: int) -> Optional[Dict[str, Any]]:
+    """Per-rail MMC-16 cabling between dual-MPO OSFP cages and CPO MMC-16 leaf ports.
+
+    A NIC port is one MPO-8 (4 lanes) of its tray's dual-MPO OSFP cage. An MMC-16 to 2x MPO-8 Y cable joins the
+    same NIC port (same rail) on 2 neighbouring trays. With planes split per NIC port (S legs of 4/S lanes):
+      S = 1 (2 planes): the Y cable's 8 lanes are one plane and one rail -> it goes straight to a leaf port, no box.
+      S > 1 (4 / 8 planes): an N x N MMC-16 shuffler box takes N Y cables = 2N trays of one rail and gives N
+        outputs, each 8 lanes of one plane (straight MMC-16 cable to that plane's rail leaf). N = 4 covers 8 trays:
+        4 planes -> 2 outputs per plane, 8 planes -> 1 output per plane."""
+    sb = b.get("shuffle_box", "auto")
+    auto = str(sb).strip().lower() in ("auto", "", "none")
+    n = 4 if auto else int(sb or 0)
+    if n < 1 or int(nic.get("ports_per_cage", 1)) != 2:
+        return None
+    if plane["tiers"] < 2 or plane["rails_per_leaf"] > 1 or not b.get("rail_optimized", True):
+        return None
+    nl = [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]
+    leaf = nl["b"]
+    if leaf["cage"] != "CPO" or (leaf.get("connector") or "MMC-16") != "MMC-16" or nl["media"] in ("aoc", "dac"):
+        return None
+    lane = int(nic.get("lane_gbps", 100))
+    ln = int(nic["speed"]) // lane
+    lp = leaf["port_speed"] // leaf["lane_gbps"]
+    if ln != 4 or ln % S or lp != 8 or leaf["lane_gbps"] != lane:
+        return None
+    lpl = ln // S
+    if leaf["split"] * lpl != lp:
+        return None
+    nics = int(nic["count"])
+    nodes, su_nodes, num_su = cl["nodes"], plane["su_nodes"], plane["num_su"]
+    sizes = [min(su_nodes, nodes - i * su_nodes) for i in range(num_su)]
+    ys = sum(ceil_div(n_i, 2) for n_i in sizes) * nics
+    if S == 1:
+        return {"fits": True, "form": "ydirect", "size": "Y", "count": ys, "nic_jumpers": ys, "sw_jumpers": 0,
+                "sw_conns": 1, "nic_conns": 2, "sw_conn": "MMC-16", "lanes_per_leg": lpl, "leaf_conn_lanes": lp,
+                "conns_per_leaf_port": 1, "group_nodes": 2, "nics_per_node": nics}
+    T = 2 * n                                                  # trays per box (2 per Y cable)
+    if (T * lpl) % lp or S * (T * lpl // lp) != n:
+        return {"fits": False, "need": 4}
+    boxes = outs = 0
+    for n_i in sizes:
+        for j in range(0, n_i, T):
+            m = min(T, n_i - j)                                # trays in this box
+            boxes += 1
+            outs += S * ceil_div(m * lpl, lp)
+    return {"fits": True, "form": "box", "size": "%dx%d" % (n, n), "sw_conns": n, "nic_conns": n,
+            "sw_conn": "MMC-16", "nic_conn": "MMC-16", "lanes_per_leg": lpl, "count": boxes * nics,
+            "nic_jumpers": ys, "sw_jumpers": outs * nics, "leaf_conn_lanes": lp,
+            "conns_per_leaf_port": 1, "group_nodes": T, "nics_per_node": nics, "outs_per_plane": T * lpl // lp}
+
+
+def fabric_shuffle_spec(b: Dict[str, Any], plane: Dict[str, Any], P: int) -> Optional[Dict[str, Any]]:
+    """Leaf-spine shuffler cable for CPO (MMC-16) leaf uplinks broken out to reach more spines.
+
+    A leaf uplink port (MMC-16, 8 lanes) split k ways (2 x 800G) has one leg to each of k spines, and a spine port
+    takes one leg from each of k leaves. A k x k shuffler cable joins the same uplink port of k neighbouring leaves
+    (MMC-16 leaf side) to the same port of k neighbouring spines (MMC-16 spine side), so there are no breakout
+    harnesses or per-leg jumpers. Needs one leg per spine (spines = uplink legs per leaf), 2 tiers."""
+    if str(b.get("fabric_cabling") or "auto").lower() == "harness" or plane["tiers"] != 2:
+        return None
+    ls = [l for l in plane["links"] if l["tier"] == "leaf-spine"]
+    if not ls:
+        return None
+    lg = ls[0]
+    a, z = lg["a"], lg["b"]
+    k = int(a["split"])
+    if k < 2 or int(z["split"]) != k or a["cage"] != "CPO" or z["cage"] != "CPO" or lg["media"] in ("aoc", "dac"):
+        return None
+    if (a.get("connector") or "MMC-16") != "MMC-16" or (z.get("connector") or "MMC-16") != "MMC-16":
+        return None
+    u = plane["up_per_leaf"]
+    if plane["spines"] != u or plane.get("links_per_leaf_spine", 1) != 1 or u % k:
+        return None
+    per_plane = ceil_div(plane["leaves"], k) * (u // k)
+    return {"form": "trunk", "size": "%dx%d" % (k, k), "k": k, "count": per_plane * P, "per_plane": per_plane,
+            "conn": "MMC-16", "leg_speed": lg["speed"]}
 
 
 SU_AUTO_RACKS, SU_AUTO_BELOW = 3, 96
@@ -259,7 +355,37 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
                                oversub, bool(b["rail_optimized"]), b["nic_media"], b["fabric_media"], P,
                                up_speed, nodes_per_rack=npr, su_cfg=_su_cfg(cfg, cl))
     shuffle = shuffle_spec(b, cl, nic, plane, G, S)
-    if shuffle and shuffle["form"] == "trunk":
+    fsh = fabric_shuffle_spec(b, plane, P)
+    if fsh:
+        [l for l in plane["links"] if l["tier"] == "leaf-spine"][0]["fabric_shuffle"] = fsh
+        plane["notes"].append(
+            "Leaf-spine cabling: %d MMC-16 shuffler cables %s (%d per plane). Each joins uplink port u of %d "
+            "neighbouring leaves to port u of %d neighbouring spines, so every 1.6T MMC-16 uplink runs as %d x %dG "
+            "to %d different spines — no breakout harnesses or per-leg jumpers." % (
+                fsh["count"], fsh["size"], fsh["per_plane"], fsh["k"], fsh["k"], fsh["k"], fsh["leg_speed"],
+                fsh["k"]))
+    if shuffle and shuffle.get("box_unfit"):
+        plane["notes"].append(
+            "A %dx%d MMC-16 shuffler box does not fit %d planes: its outputs would not each fill one MMC-16 leaf "
+            "port with one plane of one rail (a %dx%d box does: set backend.shuffle_box: %d or auto). Using %s "
+            "shuffles instead." % (int(b["shuffle_box"]), int(b["shuffle_box"]), P, shuffle["box_unfit"],
+                                   shuffle["box_unfit"], shuffle["box_unfit"], shuffle["form"]))
+    if shuffle and shuffle["form"] == "ydirect":
+        [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
+        plane["notes"].append(
+            "Tray-to-CPO cabling: %d MMC-16 to 2x MPO-8 Y cables straight to the leaves. Each joins the same NIC "
+            "port (one rail, one plane) on 2 trays and fills one MMC-16 leaf port (8 x %dG lanes); no shuffler box "
+            "is needed at %d planes." % (shuffle["count"], int(nic.get("lane_gbps", 100)), P))
+    elif shuffle and shuffle["form"] == "box":
+        [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
+        plane["notes"].append(
+            "Tray-to-CPO cabling: %d MMC-16 shuffler boxes %s, %d MMC-16 to 2x MPO-8 Y cables and %d straight "
+            "MMC-16 cables (box to leaf). A Y cable joins the same NIC port (rail) on 2 trays; a box takes %d Y "
+            "cables = one rail of %d trays and delivers %d MMC-16 leaf connectors, each one plane of that rail "
+            "(8 x %dG lanes)." % (
+                shuffle["count"], shuffle["size"], shuffle["nic_jumpers"], shuffle["sw_jumpers"],
+                shuffle["nic_conns"], shuffle["group_nodes"], shuffle["sw_conns"], int(nic.get("lane_gbps", 100))))
+    elif shuffle and shuffle["form"] == "trunk":
         [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
         plane["notes"].append(
             "Multiplane cabling: %d shuffler trunk cables %s (%d per node). Each trunk takes %d NIC-cage MPO-12s "
@@ -531,7 +657,7 @@ def design_frontend(cfg, cat, cl, be=None) -> Dict[str, Any]:
     f = cfg["frontend"]
     p = cl["platform"]
     fe = p["frontend_nic"]
-    dedicated = str(f.get("service_leaves") or "shared").lower() == "dedicated"
+    dedicated = str(f.get("service_leaves") or "dedicated").lower() == "dedicated"
     compute = {"name": "Compute nodes (%s)" % p["name"], "count": cl["nodes"], "ports": int(fe["count"]),
                "speed": int(fe["speed"]), "cage": fe["cage"], "lane_gbps": fe.get("lane_gbps", 100),
                "model": fe.get("model", "FE NIC")}
@@ -766,6 +892,119 @@ def _frontend_leaf_groups(cl, classes, dual: bool, dl: int, leaves: int, per_su,
         g["ports_used"] = round(g["ports_used"], 2)
     return {"group_size": gsize, "nodes_per_group_max": cap, "links_per_leaf_max": dl, "ports_max": ports_max,
             "groups": groups}
+
+
+# per-GPU storage bandwidth tiers, sustained GB/s per GPU delivered by the storage system (read, write)
+STORAGE_TIERS = OrderedDict([
+    ("baseline", (0.5, 0.25, "LLM training on tokenized text: tiny data stream, checkpoints dominate")),
+    ("good", (1.0, 0.5, "general training clusters: balanced data loading and checkpoint / restore")),
+    ("high", (4.0, 2.0, "vision / video / multimodal data, fast checkpoint and restore, many fine-tuning jobs")),
+])
+
+
+def storage_plan(cfg, cl, user_storage=None) -> Optional[Dict[str, Any]]:
+    """Size the storage nodes from a per-GPU bandwidth target; sets cfg["storage"]["nodes"] when sizing is per_gpu.
+    Returns the sizing and the design guidelines shown in the Storage tab (None when storage is off)."""
+    s = cfg["storage"]
+    if not s.get("enabled"):
+        return None
+    us = user_storage or {}
+    sizing = str(s.get("sizing") or "fixed").lower()
+    if "nodes" in us and "sizing" not in us:     # a saved design / YAML that names its storage node count
+        sizing = "fixed"
+    tier = str(s.get("tier") or "good").lower()
+    if tier in STORAGE_TIERS:
+        rd, wr, use = STORAGE_TIERS[tier]
+    else:
+        tier, use = "custom", "custom target"
+        rd, wr = float(s.get("read_gbps_per_gpu") or 0), float(s.get("write_gbps_per_gpu") or 0)
+    gpus = int(cl["gpus"])
+    p = cl["platform"]
+    nic = p.get("storage_nic") or p.get("frontend_nic") or {}
+    nic_name = "storage NIC" if p.get("storage_nic") else "front-end NIC"
+    nic_gbit = int(nic.get("count", 0)) * int(nic.get("speed", 0))
+    ceil_gpu = nic_gbit / 8.0 / max(int(cl["gpus_per_node"]), 1)          # GB/s per GPU at line rate
+    link_node = int(s["ports_per_node"]) * int(s["speed"]) / 8.0           # GB/s per storage node at line rate
+    eff = 0.8                                                              # usable share of line rate
+    n_rd, n_wr = float(s.get("node_read_gbps") or 0), float(s.get("node_write_gbps") or 0)
+    e_rd, e_wr = min(n_rd, link_node * eff), min(n_wr, link_node * eff)
+    need_rd, need_wr = rd * gpus, wr * gpus
+    min_n = int(s.get("min_nodes") or 1)
+    by_rd = ceil_div(int(math.ceil(need_rd - 1e-9)), max(int(e_rd), 1)) if e_rd else 0
+    by_wr = ceil_div(int(math.ceil(need_wr - 1e-9)), max(int(e_wr), 1)) if e_wr else 0
+    sized = max(min_n, by_rd, by_wr)
+    if sizing == "per_gpu":
+        s["nodes"] = sized
+    nodes = int(s["nodes"])
+    got_rd, got_wr = nodes * e_rd, nodes * e_wr
+    warn = []
+    if n_rd > link_node * eff + 1e-9:
+        warn.append("A storage node is set to %.0f GB/s read but its %d x %dG ports carry about %.0f GB/s (80%% of "
+                    "line rate): add ports or faster ports, or the extra node throughput is wasted."
+                    % (n_rd, int(s["ports_per_node"]), int(s["speed"]), link_node * eff))
+    if ceil_gpu and rd > ceil_gpu * eff + 1e-9:
+        warn.append("The read target (%.2f GB/s per GPU) is above what the %s carries (%.2f GB/s per GPU at 80%% of "
+                    "line rate): the target cannot be reached over this NIC." % (rd, nic_name, ceil_gpu * eff))
+    if sizing == "fixed" and nodes < sized:
+        warn.append("%d storage nodes deliver %.0f GB/s read, below the %.0f GB/s target: %d nodes are needed."
+                    % (nodes, got_rd, need_rd, sized))
+    ck = None
+    params_b = float(s.get("checkpoint_params_b") or 0)
+    if params_b > 0:
+        size_tb = params_b * 1e9 * float(s.get("checkpoint_bytes_per_param") or 16) / 1e12
+        ck = {"params_b": params_b, "bytes_per_param": float(s.get("checkpoint_bytes_per_param") or 16),
+              "size_tb": round(size_tb, 2),
+              "write_s": round(size_tb * 1000 / got_wr, 1) if got_wr else None,
+              "restore_s": round(size_tb * 1000 / got_rd, 1) if got_rd else None}
+    return {"sizing": sizing, "tier": tier, "tier_use": use, "gpus": gpus,
+            "read_gbps_per_gpu": rd, "write_gbps_per_gpu": wr,
+            "need_read_gbps": round(need_rd, 1), "need_write_gbps": round(need_wr, 1),
+            "node_read_gbps": n_rd, "node_write_gbps": n_wr, "node_link_gbps": link_node,
+            "nodes_by_read": by_rd, "nodes_by_write": by_wr, "min_nodes": min_n, "nodes_sized": sized,
+            "nodes": nodes, "delivered_read_gbps": round(got_rd, 1), "delivered_write_gbps": round(got_wr, 1),
+            "delivered_read_per_gpu": round(got_rd / gpus, 3) if gpus else 0,
+            "delivered_write_per_gpu": round(got_wr / gpus, 3) if gpus else 0,
+            "nic": nic.get("model", nic_name), "nic_kind": nic_name, "nic_gbit_per_node": nic_gbit,
+            "nic_ceiling_per_gpu": round(ceil_gpu, 2), "checkpoint": ck, "warnings": warn,
+            "tiers": [{"tier": k, "read": v[0], "write": v[1], "use": v[2]} for k, v in STORAGE_TIERS.items()],
+            "guidelines": STORAGE_GUIDELINES}
+
+
+STORAGE_GUIDELINES = [
+    ("Size from the storage system, not the NIC",
+     "The per-GPU storage bandwidth is what the storage cluster sustains, divided by the GPUs. The compute NICs only "
+     "set a ceiling (front-end or storage NIC line rate per GPU), which is far above typical targets."),
+    ("Pick a tier by workload",
+     "Baseline 0.5 / 0.25 GB/s read / write per GPU for LLM training on tokenized text; good 1 / 0.5 GB/s for "
+     "general training clusters; high 4 / 2 GB/s for vision, video and multimodal data or fast checkpoint / restore."),
+    ("Checkpoints set the write target",
+     "Checkpoint size is about 14-16 bytes per parameter with mixed precision and Adam (weights, FP32 master copy, "
+     "two optimizer moments). Keep a checkpoint write to a few percent of the checkpoint interval; asynchronous "
+     "checkpointing to local NVMe, drained in the background, cuts the write rate needed."),
+    ("Restore sets the read target",
+     "After a failure every GPU reads the last checkpoint at once, so size read at least as high as write and check "
+     "the restore time against the time a restart may take."),
+    ("Bandwidth and capacity are sized separately",
+     "This tool sizes storage nodes for bandwidth. Size capacity from the datasets plus the checkpoints kept, and "
+     "use whichever node count is larger."),
+    ("Use the vendor's sustained figure per node",
+     "Node read / write GB/s is an editable assumption (40 / 20 GB/s by default). Replace it with the storage "
+     "vendor's sustained, not peak, throughput for the node model and protection level (erasure coding, replicas)."),
+    ("Keep enough nodes for protection",
+     "Parallel file systems need a minimum node count for erasure coding and to survive a node failure at full "
+     "speed; the default minimum is 4 nodes. The sizing has no spare: add one node if a node failure must still meet the target."),
+    ("Network: non-blocking, dedicated leaf pairs",
+     "Converged storage rides the front-end fabric: keep it 1:1 (non-blocking), put storage nodes on their own "
+     "dual-homed leaf pairs (the default), and give storage its own traffic class (RoCE with PFC / ECN, or a "
+     "separate VRF) so north-south traffic does not slow checkpoints. A dedicated storage fabric is worth it when "
+     "the compute nodes have separate storage NICs."),
+    ("Use RDMA end to end",
+     "Use an RDMA file system client (GPUDirect Storage or NFS / parallel FS over RDMA) so data moves NIC to GPU "
+     "memory without CPU copies; jumbo frames (MTU 9000) on all storage paths."),
+    ("Local NVMe as a cache",
+     "Stage hot datasets on the compute nodes' local NVMe; it lowers the steady read load on shared storage and "
+     "absorbs checkpoint bursts."),
+]
 
 
 def design_storage(cfg, cat, cl) -> Dict[str, Any]:
@@ -1288,11 +1527,15 @@ def role_breakdown(bom: Dict[str, Any]) -> Dict[str, Any]:
         net = ln["network"]
         note = str(ln.get("notes") or "")
         if sec == "switches":
-            role = ROLE_LABEL.get(note, note.replace("-", " ").capitalize())
+            role = "%s \u2014 %s" % (ROLE_LABEL.get(note, note.replace("-", " ").capitalize()), ln["part"])
         else:
             m = re.match(r"^%s ([\w-]+)" % re.escape(net), note)
             key = m.group(1) if m else note
             role = TIER_LABEL.get(key, key.replace("-", " \u2013 ").capitalize())
+            if sec == "cables" and "(shuffle)" in note:
+                # shuffled NIC cabling: name each part (shuffler box, Y cable, straight cable, trunk ...)
+                short = re.sub(r",\s*\d+(\.\d+)?\s*m$", "", ln["part"]).split(" (")[0]
+                role = "%s: %s" % (role, short)
         d = nets.setdefault(net, {"switches": OrderedDict(), "optics": OrderedDict(), "cables": OrderedDict()})
         d[sec][role] = d[sec].get(role, 0) + int(ln["qty"])
     rows = []
@@ -1448,6 +1691,7 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
     cfg = deep_merge(deep_merge(DEFAULTS, pdef), user_cfg or {})
     try:
         cl = resolve_cluster(cfg, cat)
+        st_plan = storage_plan(cfg, cl, (user_cfg or {}).get("storage") or {})
         nets: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         # one rack of a rack-scale system: every GPU is in the same scale-up domain, so there is no east-west
         # scale-out traffic and no back-end fabric to build
@@ -1469,6 +1713,8 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
                     cur["label"], cur["leaves_total"], cur["spines"], cl["racks"], ch["su_racks"],
                     alt["label"], alt["leaves_total"], alt["spines"]))
         nets["storage"] = design_storage(cfg, cat, cl)
+        if st_plan and nets["storage"].get("enabled"):
+            nets["storage"]["plan"] = st_plan
         nets["inband"] = design_inband(cfg, cat, cl)
         data_sw = sum(s["qty"] for n in nets.values() for s in n.get("switches", []))
         extra = sum(int(x.get("count", 0)) for x in (cfg["frontend"].get("extra_endpoints") or [])) \
@@ -1476,7 +1722,13 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
         st_nodes = int(cfg["storage"]["nodes"]) if cfg["storage"].get("enabled") else 0
         nets["oob"] = design_oob(cfg, cat, cl, data_sw, st_nodes, extra)
     except (CatalogError, DesignError) as e:
-        return {"ok": False, "error": str(e), "config": cfg}
+        msg = str(e)
+        sp = locals().get("st_plan")
+        if sp and msg.startswith("frontend") and cfg["storage"].get("mode", "converged") == "converged" \
+                and sp["nodes"] > 8:
+            msg += (" (the %d storage nodes sized for the %s tier sit on this converged front end: use a dedicated "
+                    "storage fabric, a lower tier or faster storage nodes)" % (sp["nodes"], sp["tier"]))
+        return {"ok": False, "error": msg, "config": cfg}
 
     # network racks
     nr = cfg["network_racks"]

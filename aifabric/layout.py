@@ -5,8 +5,15 @@ Model (all distances in metres, every value overridable under `layout:` in the d
   * Each SU gets a network group at the end (or middle) of its middle row: shuffle patch racks first
     (none when the shuffle is built into trunk cables), then leaf racks holding the SU's back-end leaves and,
     with front-end leaf_scope "su", its front-end leaves.
-  * Back-end spines / super-spines and shared switches (front-end, storage, OOB aggregation) sit in core
-    rows after the last compute row.
+  * After the last compute row, each kind of shared rack gets its own row(s), so the networks stay apart:
+    back-end spine racks (spines, super-spines), front-end spine racks (front-end spines / super-spines), then
+    the service pod row: storage node racks and control (head / login) node racks, with the service pod leaf
+    racks (front-end border, control and storage leaves) and a dedicated storage fabric's racks in the middle.
+  * Management switches (in-band access / aggregation / core, OOB aggregation / core) get no racks of their
+    own: they go into free RU of the other racks (access switches spread over the compute rows' leaf racks,
+    aggregation and core into the service pod leaf racks first). Only if nothing is free are
+    front-end spine racks added for them.
+  * AMD clusters call a back-end group of racks a "Rail pod" (NVIDIA: "SU").
   * Cable route = |dx| + |dy| over the overhead tray + `vertical_m` (rise + drop) + `slack_m`,
     rounded up to the next standard length in `bins_m`.
 """
@@ -19,9 +26,15 @@ from typing import Any, Dict, List, Optional, Tuple
 DEFAULTS = {"rack_width_m": 0.6, "rack_depth_m": 1.2, "aisle_m": 1.2, "max_racks_per_row": 24,
             "network_position": "end", "vertical_m": 3.0, "slack_m": 2.0, "rack_ru": 42, "usable_ru": 40,
             "cassettes_per_ru": 4,
+            # MMC-16 shuffler boxes (CPO per-rail cabling): RU per box, and whether boxes first fill the free RU
+            # of the SU's leaf racks before dedicated shuffle racks are added
+            "shuffle_box_ru": 1, "boxes_in_leaf_racks": False,
             # compute_rack_width_m: compute rack width (None = rack_width_m; Helios double-wide ORv3 = 1.2)
             # core_racks_per_row: "auto" = as many network racks as fit in the longest compute row, or a number
             "compute_rack_width_m": None, "core_racks_per_row": "auto",
+            # storage and control (head / login) node racks: RU per node and a per-rack cap (power / cooling).
+            # These are assumptions: use the server model's height and the rack's power budget.
+            "storage_node_ru": 2, "storage_nodes_per_rack": 16, "control_node_ru": 1, "control_nodes_per_rack": 16,
             "bins_m": [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 100, 120, 150, 200]}
 
 
@@ -42,6 +55,14 @@ class Layout:
         self.o.update({k: v for k, v in (cfg.get("layout") or {}).items() if v is not None})
         cl, nets = d["cluster"], d["networks"]
         self.npr, self.racks, self.nodes = cl["nodes_per_rack"], cl["racks"], cl["nodes"]
+        vendor = str((cl.get("platform") or {}).get("vendor") or "") if isinstance(cl.get("platform"), dict) else ""
+        self.unit = "Rail pod" if vendor.upper() == "AMD" else "SU"
+        self.unit_tag = "RP" if self.unit == "Rail pod" else "SU"
+        st = cfg.get("storage") or {}
+        self.storage_nodes = int(st.get("nodes") or 0) if st.get("enabled", True) else 0
+        fe_c = cfg.get("frontend") or {}
+        self.control_nodes = sum(int(e.get("count") or 0) for e in (fe_c.get("extra_endpoints") or [])) \
+            if fe_c.get("enabled", True) else 0
         nr = cfg["network_racks"]
         self.max_sw = int(nr["max_switches_per_rack"])
         self.leaf_max = int(nr.get("leaf_rack_switches") or self.max_sw)
@@ -54,7 +75,8 @@ class Layout:
         self.rows: List[Dict[str, Any]] = []
         be = nets["backend"]
         self.pm = BackendPortMap(d) if be.get("enabled") else None
-        self.trunk = bool(self.pm and self.pm.sh and self.pm.sh.get("form") == "trunk")
+        # trunk: shuffle built into the cable; ydirect: Y cables straight to the leaves — no patch racks either way
+        self.trunk = bool(self.pm and self.pm.sh and self.pm.sh.get("form") in ("trunk", "ydirect"))
         self._place_compute_and_groups(be)
         self._place_core(nets, be)
 
@@ -106,7 +128,14 @@ class Layout:
             leaves = [pm.leaf_name(p, li) for p in range(pm.P)
                       for li in range(s * pm.leaves_per_su, (s + 1) * pm.leaves_per_su)]
             shuffles = []
-            if pm.sh:
+            if pm.sh and pm.sh.get("form") == "box":
+                T = pm.sh["group_nodes"]
+                n_s = min(pm.su_nodes, self.nodes - s * pm.su_nodes)
+                for r in range(pm.rails):
+                    for g in range(pm.G):
+                        for i in range(int(math.ceil(n_s / float(T)))):
+                            shuffles.append("SH-SU%d-R%d-G%d-%03d" % (s + 1, r + 1, g + 1, i + 1))
+            elif pm.sh:
                 k = pm.sh["nic_conns"]
                 n_s = min(pm.su_nodes, self.nodes - s * pm.su_nodes)
                 for r in range(pm.rails):
@@ -139,14 +168,27 @@ class Layout:
             n_rows = max(1, int(math.ceil(len(racks) / float(o["max_racks_per_row"]))))
             per_row = int(math.ceil(len(racks) / float(n_rows))) if racks else 0
             mid = n_rows // 2
-            cas_per_rack = int(o["cassettes_per_ru"]) * int(o["usable_ru"])
-            n_patch = int(math.ceil(len(g["shuffles"]) / float(cas_per_rack))) if g["shuffles"] else 0
             fe_l = g.get("fe_leaves") or []
             fe_ru = self.cat.switch(self.fe_leaf_model).ru if fe_l else 0
             n_sw = len(g["leaves"]) + len(fe_l)
             ru_all = len(g["leaves"]) * leaf_ru + len(fe_l) * fe_ru
             n_leaf = max(int(math.ceil(n_sw / float(self.leaf_max))),
                          int(math.ceil(ru_all / float(o["usable_ru"])))) if n_sw else 0
+            # leaves spread evenly over the leaf racks: RU used per leaf rack
+            be_l = [(lf, leaf_model, leaf_ru) for lf in g["leaves"]]
+            fe_d = [(lf, self.fe_leaf_model, fe_ru) for lf in fe_l]
+            split = [(be_l[i * len(be_l) // n_leaf:(i + 1) * len(be_l) // n_leaf] +
+                      fe_d[i * len(fe_d) // n_leaf:(i + 1) * len(fe_d) // n_leaf]) for i in range(n_leaf)]
+            box = bool(self.pm and self.pm.sh and self.pm.sh.get("form") == "box")
+            unit_ru = int(o["shuffle_box_ru"]) if box else 1
+            per_ru = 1 if box else int(o["cassettes_per_ru"])
+            in_leaf = []                                       # (leaf rack index, free RU) for boxes
+            if box and o.get("boxes_in_leaf_racks"):
+                in_leaf = [int(o["usable_ru"]) - sum(x[2] for x in sp) for sp in split]
+            free_units = sum(f // unit_ru for f in in_leaf)
+            rest = max(len(g["shuffles"]) - free_units, 0)
+            cas_per_rack = per_ru * (int(o["usable_ru"]) // unit_ru)
+            n_patch = int(math.ceil(rest / float(cas_per_rack))) if rest else 0
             n_net = n_patch + n_leaf
             for ri in range(n_rows):
                 chunk = racks[ri * per_row:(ri + 1) * per_row]
@@ -164,37 +206,53 @@ class Layout:
                                            "u": 1})
                 if net_here:
                     base = half
-                    patch = [self._add_rack("NET-SU%d-PP%d" % (g["su"], i + 1), "patch", row, base + i, g["su"],
+                    patch = [self._add_rack("NET-%s%d-PP%d" % (self.unit_tag, g["su"], i + 1), "patch", row, base + i, g["su"],
                                             half * cw + i * nw, nw) for i in range(n_patch)]
-                    leafr = [self._add_rack("NET-SU%d-LF%d" % (g["su"], i + 1), "leaf", row, base + n_patch + i,
+                    leafr = [self._add_rack("NET-%s%d-LF%d" % (self.unit_tag, g["su"], i + 1), "leaf", row, base + n_patch + i,
                                             g["su"], half * cw + (n_patch + i) * nw, nw) for i in range(n_leaf)]
-                    for i, sh in enumerate(g["shuffles"]):
-                        rk = patch[i // cas_per_rack]
-                        u = (i % cas_per_rack) // int(o["cassettes_per_ru"]) + 1
-                        if not rk["devices"] or rk["devices"][-1]["u"] != u:
-                            rk["devices"].append({"name": "Shuffle panel U%d" % u, "model": "shuffle panel",
-                                                  "ru": 1, "u": u})
-                            rk["ru_used"] = u
-                        self.pos[sh] = self.pos[rk["rack"]]
-                    # spread back-end and front-end leaves evenly over the SU's leaf racks
-                    be_l = [(lf, leaf_model, leaf_ru) for lf in g["leaves"]]
-                    fe_d = [(lf, self.fe_leaf_model, fe_ru) for lf in fe_l]
                     for i, rk in enumerate(leafr):
-                        b0, b1 = i * len(be_l) // n_leaf, (i + 1) * len(be_l) // n_leaf
-                        f0, f1 = i * len(fe_d) // n_leaf, (i + 1) * len(fe_d) // n_leaf
-                        self._fill([rk], be_l[b0:b1] + fe_d[f0:f1], 10 ** 6)
+                        self._fill([rk], split[i], 10 ** 6)
+                    shs = list(g["shuffles"])
+                    if box:
+                        model = "MMC-16 shuffler box %s" % self.pm.sh["size"]
+                        for i, f in enumerate(in_leaf):          # boxes first into the leaf racks' free RU
+                            for _ in range(f // unit_ru):
+                                if not shs:
+                                    break
+                                sh, rk = shs.pop(0), leafr[i]
+                                rk["devices"].append({"name": sh, "model": model, "ru": unit_ru,
+                                                      "u": rk["ru_used"] + 1})
+                                rk["ru_used"] += unit_ru
+                                self.pos[sh] = self.pos[rk["rack"]]
+                        for i, sh in enumerate(shs):
+                            rk = patch[i // cas_per_rack]
+                            rk["devices"].append({"name": sh, "model": model, "ru": unit_ru, "u": rk["ru_used"] + 1})
+                            rk["ru_used"] += unit_ru
+                            self.pos[sh] = self.pos[rk["rack"]]
+                    else:
+                        for i, sh in enumerate(shs):
+                            rk = patch[i // cas_per_rack]
+                            u = (i % cas_per_rack) // per_ru + 1
+                            if not rk["devices"] or rk["devices"][-1]["u"] != u:
+                                rk["devices"].append({"name": "Shuffle panel U%d" % u, "model": "shuffle panel",
+                                                      "ru": 1, "u": u})
+                                rk["ru_used"] = u
+                            self.pos[sh] = self.pos[rk["rack"]]
                 self.rows.append({"row": row + 1, "kind": "compute", "su": g["su"], "compute_racks": len(chunk),
                                   "network_racks": net_here, "length_m": round(row_len, 2)})
                 row += 1
         self.compute_rows = row
 
     # ---------------------------------------------------------------- core rows
-    def _core_devices(self, nets, be) -> List[Tuple[str, str, int]]:
-        devs = []
+    def _core_devices(self, nets, be) -> "OrderedDict[str, List[Tuple[str, str, int]]]":
+        """Shared devices by rack group: back-end spines, front-end spines, management, storage network."""
+        grp: "OrderedDict[str, List[Tuple[str, str, int]]]" = OrderedDict(
+            (k, []) for k in ("be-spine", "fe-spine", "svc-leaf", "mgmt", "storage-net"))
         pm = self.pm
         if pm and pm.pl["tiers"] >= 2:
             pl = pm.pl
             sp_ru = self.cat.switch(pl["spine_model"]).ru
+            devs = grp["be-spine"]
             for p in range(pm.P):
                 if pl["tiers"] == 2:
                     devs += [("P%d-S%02d" % (p + 1, s + 1), pl["spine_model"], sp_ru) for s in range(pl["spines"])]
@@ -205,7 +263,7 @@ class Layout:
                     ss_ru = self.cat.switch(pl["superspine_model"]).ru
                     devs += [("P%d-SS%d-%02d" % (p + 1, k + 1, i + 1), pl["superspine_model"], ss_ru)
                              for k in range(u) for i in range(pl["superspine_per_group"])]
-        for net in ("frontend", "storage", "inband", "oob"):
+        for net, key in (("frontend", "fe-spine"), ("storage", "storage-net"), ("inband", "mgmt"), ("oob", "mgmt")):
             n = nets.get(net, {})
             for s in n.get("switches", []):
                 if s["role"] in ("oob-leaf", "oob-access"):
@@ -213,43 +271,142 @@ class Layout:
                 if net == "frontend" and s["role"] == "leaf" and self.fe_per_su:
                     continue                     # racked with the SU leaves
                 ru = self.cat.switch(s["model"]).ru
-                devs += [("%s-%s-%02d" % (net.upper()[:3], s["role"], i + 1), s["model"], ru) for i in range(s["qty"])]
-        return devs
+                k_ = "svc-leaf" if net == "frontend" and s["role"].endswith("-leaf") else key
+                grp[k_] += [("%s-%s-%02d" % (net.upper()[:3], s["role"], i + 1), s["model"], ru)
+                            for i in range(s["qty"])]
+        return grp
 
-    def _place_core(self, nets, be):
-        devs = self._core_devices(nets, be)
-        if not devs:
-            self.core_rows = 0
-            return
-        n_racks = 0
-        used = 0
-        cnt = 0
-        for _, _, ru in devs:                                   # count racks the fill will need
-            if cnt == 0 or cnt >= self.core_max or used + ru > self.o["usable_ru"]:
+    def _racks_needed(self, devs, per_rack) -> int:
+        n_racks, used, cnt = 0, 0, 0
+        for _, _, ru in devs:
+            if cnt == 0 or cnt >= per_rack or used + ru > self.o["usable_ru"]:
                 n_racks += 1
                 cnt, used = 0, 0
             cnt += 1
             used += ru
+        return n_racks
+
+    def _place_core(self, nets, be):
         nw = float(self.o["rack_width_m"])
         cpr = self.o.get("core_racks_per_row", "auto")
         if str(cpr).lower() == "auto" or not cpr:
-            # keep core rows no longer than the compute rows (Helios: 7 x 1.2 m + 2 network racks -> 16 racks)
+            # keep these rows no longer than the compute rows (Helios: 7 x 1.2 m + 2 network racks -> 16 racks)
             per_row = max(4, int((self.max_row_len + 1e-6) // nw)) if self.max_row_len else \
                 int(self.o["max_racks_per_row"])
         else:
             per_row = int(cpr)
         self.core_per_row = per_row
-        racks = []
+        grp = self._core_devices(nets, be)
+        o = self.o
+        st_ru, ct_ru = int(o["storage_node_ru"]), int(o["control_node_ru"])
+        st_per = max(1, min(int(o["storage_nodes_per_rack"]), int(o["usable_ru"]) // max(st_ru, 1)))
+        ct_per = max(1, min(int(o["control_nodes_per_rack"]), int(o["usable_ru"]) // max(ct_ru, 1)))
+        # rows after the compute rows, one block of rows per rack group (a group never shares a rack or a row)
+        blocks = [("be-spine", "BE-SP", "Back-end spines", grp["be-spine"], self.core_max),
+                  ("fe-spine", "FE-SP", "Front-end spines", grp["fe-spine"], self.core_max)]
+        node_row = [("svc-leaf", "NET-SVC-LF", grp["svc-leaf"], self.leaf_max),
+                    ("storage", "STO", [("STO-NODE-%03d" % (i + 1), "storage node", st_ru)
+                                        for i in range(self.storage_nodes)], st_per),
+                    ("control", "CTL", [("CTL-NODE-%03d" % (i + 1), "head / login / control node", ct_ru)
+                                        for i in range(self.control_nodes)], ct_per),
+                    ("storage-net", "STO-SW", grp["storage-net"], self.core_max)]
         row = self.compute_rows
-        for i in range(n_racks):
-            r, s = row + i // per_row, i % per_row
-            racks.append(self._add_rack("CORE-%02d" % (i + 1), "core", r, s))
-        self.core_rows = int(math.ceil(n_racks / float(per_row)))
-        for r in range(self.core_rows):
-            k = min(per_row, n_racks - r * per_row)
-            self.rows.append({"row": row + r + 1, "kind": "core", "su": None, "compute_racks": 0,
-                              "network_racks": k, "length_m": round(k * nw, 2)})
-        self._fill(racks, devs, self.core_max)
+        self.core_rows = 0
+        for kind, tag, label, devs, cap in blocks:
+            if not devs:
+                continue
+            n_racks = self._racks_needed(devs, cap)
+            racks = [self._add_rack("%s-%02d" % (tag, i + 1), kind, row + i // per_row, i % per_row)
+                     for i in range(n_racks)]
+            nrows = int(math.ceil(n_racks / float(per_row)))
+            for r in range(nrows):
+                k = min(per_row, n_racks - r * per_row)
+                self.rows.append({"row": row + r + 1, "kind": kind, "label": label, "su": None,
+                                  "compute_racks": 0, "network_racks": k, "length_m": round(k * nw, 2)})
+            self._fill(racks, devs, cap)
+            row += nrows
+            self.core_rows += nrows
+        # storage and control nodes (and a dedicated storage fabric's switches) share the storage & control rows,
+        # each kind in its own racks
+        plan = [(kind, tag, devs, cap, self._racks_needed(devs, cap)) for kind, tag, devs, cap in node_row if devs]
+        total = sum(p_[4] for p_ in plan)
+        if total:
+            # slot order: the service pod leaf racks (and a storage fabric's racks) in the middle of the node racks
+            nodes_ = [(kind, k) for kind, _, _, _, n_ in plan if kind in ("storage", "control") for k in range(n_)]
+            nets_ = [(kind, k) for kind, _, _, _, n_ in plan if kind not in ("storage", "control") for k in range(n_)]
+            half = (len(nodes_) + 1) // 2
+            seq = nodes_[:half] + nets_ + nodes_[half:]
+            slot = {key: j for j, key in enumerate(seq)}
+            counts = Counter()
+            for kind, tag, devs, cap, n_racks in plan:
+                racks = []
+                for k in range(n_racks):
+                    j = slot[(kind, k)]
+                    racks.append(self._add_rack("%s-%02d" % (tag, k + 1), kind, row + j // per_row, j % per_row))
+                    counts[j // per_row] += (kind in ("storage", "control"))
+                self._fill(racks, devs, cap)
+            nrows = int(math.ceil(total / float(per_row)))
+            for r in range(nrows):
+                k = min(per_row, total - r * per_row)
+                self.rows.append({"row": row + r + 1, "kind": "storage", "label": "Service pod",
+                                  "su": None, "compute_racks": 0, "network_racks": k - counts[r],
+                                  "node_racks": counts[r], "length_m": round(k * nw, 2)})
+            row += nrows
+            self.core_rows += nrows
+        self._place_mgmt(grp["mgmt"], row, per_row, nw)
+
+    def _place_mgmt(self, devs, row, per_row, nw):
+        """Management switches into free RU of the other racks; extra front-end spine racks only if none is free."""
+        if not devs:
+            return
+        usable = int(self.o["usable_ru"])
+        by_kind: Dict[str, List[Dict[str, Any]]] = {}
+        for r in self.rack_list:
+            by_kind.setdefault(r["kind"], []).append(r)
+
+        def put(rk, name, model, ru):
+            rk["devices"].append({"name": name, "model": model, "ru": ru, "u": rk["ru_used"] + 1})
+            rk["ru_used"] += ru
+            self.pos[name] = self.pos[rk["rack"]]
+
+        left = []
+        access = [d_ for d_ in devs if "access" in d_[0]]
+        others = [d_ for d_ in devs if "access" not in d_[0]]
+        # access switches: spread round-robin over the compute rows' leaf racks (then patch racks)
+        cand = by_kind.get("leaf", []) + by_kind.get("patch", [])
+        i = 0
+        for name, model, ru in access:
+            for k in range(len(cand)):
+                rk = cand[(i + k) % len(cand)]
+                if rk["ru_used"] + ru <= usable:
+                    put(rk, name, model, ru)
+                    i = (i + k + 1) % len(cand)
+                    break
+            else:
+                left.append((name, model, ru))
+        # aggregation / core: service pod leaf racks first (most free RU), then a storage fabric's racks, the
+        # front-end and back-end spine racks, and last the compute rows' leaf racks
+        cand = (by_kind.get("svc-leaf", []) + by_kind.get("storage-net", []) + by_kind.get("fe-spine", []) +
+                by_kind.get("be-spine", []) + by_kind.get("leaf", []))
+        for name, model, ru in others:
+            rk = next((r for r in cand if r["ru_used"] + ru <= usable), None)
+            if rk is None:
+                left.append((name, model, ru))
+            else:
+                put(rk, name, model, ru)
+        if left:
+            n_fe = len(by_kind.get("fe-spine", []))
+            n_racks = self._racks_needed(left, 10 ** 6)
+            racks = [self._add_rack("FE-SP-%02d" % (n_fe + k + 1), "fe-spine", row + k // per_row, k % per_row)
+                     for k in range(n_racks)]
+            nrows = int(math.ceil(n_racks / float(per_row)))
+            for r in range(nrows):
+                k = min(per_row, n_racks - r * per_row)
+                self.rows.append({"row": row + r + 1, "kind": "fe-spine",
+                                  "label": "Front-end spines (management overflow)", "su": None,
+                                  "compute_racks": 0, "network_racks": k, "length_m": round(k * nw, 2)})
+            self._fill(racks, left, 10 ** 6)
+            self.core_rows += nrows
 
     # ---------------------------------------------------------------- lengths
     def length(self, a: str, b: str) -> float:
@@ -281,7 +438,8 @@ class Layout:
             if row[18] and self.trunk:                         # one trunk per shuffle: its longest leg
                 trunk_len[row[18]] = max(trunk_len.get(row[18], 0.0), l1)
             elif row[18]:
-                key = (row[4], row[6], row[7])                 # one jumper per NIC port
+                key = ((row[18], row[19]) if self.pm.sh.get("form") == "box"   # one Y cable per cage
+                       else (row[4], row[6], row[7]))          # one jumper per NIC port
                 if key not in seen_nic:
                     seen_nic.add(key)
                     h["nic"][self.binned(l1)] += 1
@@ -293,16 +451,28 @@ class Layout:
                 h["nic"][self.binned(l1)] += 1
         for m in trunk_len.values():
             h["trunk"][self.binned(m)] += 1
+        fsh_len: Dict[str, float] = {}
         for row in self.pm.fabric_rows():
-            h[row[2]][self.binned(self.length(row[3], row[5]))] += 1
+            m = self.length(row[3], row[5])
+            if len(row) > 13 and row[13]:                      # one shuffler cable per id: its longest leg
+                fsh_len[row[13]] = max(fsh_len.get(row[13], 0.0), m)
+            else:
+                h[row[2]][self.binned(m)] += 1
+        for m in fsh_len.values():
+            h["leaf-spine"][self.binned(m)] += 1
         return h
 
     # ---------------------------------------------------------------- summary
     def summary(self) -> Dict[str, Any]:
         kinds = Counter(r["kind"] for r in self.rack_list)
-        return {"options": {k: v for k, v in self.o.items()}, "rows": self.rows,
+        core = kinds["be-spine"] + kinds["fe-spine"] + kinds["svc-leaf"] + kinds["storage-net"]
+        return {"options": {k: v for k, v in self.o.items()}, "rows": self.rows, "unit": self.unit,
                 "compute_racks": kinds["compute"], "patch_racks": kinds["patch"], "leaf_racks": kinds["leaf"],
-                "core_racks": kinds["core"], "network_racks": kinds["patch"] + kinds["leaf"] + kinds["core"],
+                "be_spine_racks": kinds["be-spine"], "fe_spine_racks": kinds["fe-spine"],
+                "svc_leaf_racks": kinds["svc-leaf"], "storage_net_racks": kinds["storage-net"],
+                "storage_racks": kinds["storage"], "control_racks": kinds["control"],
+                "storage_nodes": self.storage_nodes, "control_nodes": self.control_nodes,
+                "core_racks": core, "network_racks": kinds["patch"] + kinds["leaf"] + core,
                 "core_racks_per_row": getattr(self, "core_per_row", None),
                 "compute_rack_width_m": self.cw,
                 "hall_m": (round(max(r["x_m"] + r["w_m"] for r in self.rack_list), 1),

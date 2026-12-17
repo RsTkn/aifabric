@@ -454,10 +454,16 @@ def size_ethernet_fabric(network: str, classes: List[Dict[str, Any]], leaf: Swit
                 continue
             u_links, u_max_links = base_u * fu, u_max * fu
             # pick the spine count first, then round uplinks up to a multiple of it (even striping)
-            for cand in range(max(2, ceil_div(total_leaves * u_links, spine_eff)),
+            # border / service leaves count at their own load (rounded to stripe evenly), not the compute leaves':
+            # counting them as compute leaves over-sized small fabrics (2-rack Helios got 3 spines, not 2)
+            light = [(int(r_["leaves"]), int(math.ceil(float(r_["down_gbps"]) / oversub / us - 1e-6)))
+                     for r_ in (leaf_roles or []) if r_.get("leaves")]
+            heavy = total_leaves - sum(n_ for n_, _ in light)
+            for cand in range(max(2, ceil_div(heavy * u_links + sum(n_ * l_ for n_, l_ in light), spine_eff)),
                               min(u_max_links, FE_MAX_SPINES) + 1):
                 u_c = ceil_div(u_links, cand) * cand
-                if u_c <= u_max_links and total_leaves * u_c <= cand * spine_eff:
+                lt = sum(n_ * max(cand, ceil_div(l_, cand) * cand) for n_, l_ in light)
+                if u_c <= u_max_links and heavy * u_c + lt <= cand * spine_eff:
                     S, u, up_speed = cand, u_c, us
                     break
             if S:

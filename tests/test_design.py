@@ -15,6 +15,10 @@ from aifabric.export.svg import all_svgs  # noqa: E402
 from aifabric.export.xlsx import to_xlsx  # noqa: E402
 
 
+# front-end topology tests keep the original fixed 8 storage nodes (one storage leaf pair)
+FIXED8 = {"sizing": "fixed", "nodes": 8}
+
+
 def design(**kw):
     d = run_design(kw)
     assert d["ok"], d.get("error")
@@ -155,7 +159,7 @@ class BackendSizing(unittest.TestCase):
         ls = [l for l in fe["links"] if l["tier"] == "leaf-spine"][0]
         self.assertEqual(ls["links"], 2 * (18 + 12 + 2 + 2))
         svg = all_svgs(d)["frontend"]
-        for txt in ("18 x 400G per leaf \u00b7 9 to each spine", "12 x 400G per leaf \u00b7 6 to each spine",
+        for txt in ("18 x 400G per leaf \u00b7 9 to each spine", "12 x 400G per leaf \u00b7 6 per spine",
                     "18 x 400G</text>", "to A and B", "12 x 400G</text>", "4 x 200G</text>"):
             self.assertIn(txt, svg)
         # the Helios 140-rack reference front-end is unchanged: 64 spines, 64 x 400G per compute leaf
@@ -167,7 +171,7 @@ class BackendSizing(unittest.TestCase):
         # has at most 64 spines; past that it goes 3-tier (was: 128 spines at 400G, or 128 x 200G uplinks)
         for leaf, spine, scope in (("SSE-T8164", "SSE-T8164", "cluster"), ("SSE-T8196", "SSE-T8196", "su"),
                                    ("SSE-T8032", "SSE-T8164", "su")):
-            fe = design(cluster={"platform": "mi450-helios", "racks": 128},
+            fe = design(cluster={"platform": "mi450-helios", "racks": 128}, storage=FIXED8,
                         frontend={"leaf": leaf, "spine": spine, "leaf_scope": scope})["networks"]["frontend"]
             for l in fe["links"]:
                 if "spine" in l["tier"]:
@@ -179,7 +183,7 @@ class BackendSizing(unittest.TestCase):
             self.assertLessEqual(fe["achieved_oversub"], 1.0)
         # SSE-T8032 leaves (16 x 800G up) on SSE-T8164: 3-tier, 5 compute pods x 16 spines + a 1-spine services
         # pod, one plane of 64 super-spines (64 x 400G up per spine)
-        d = design(cluster={"platform": "mi450-helios", "racks": 128},
+        d = design(cluster={"platform": "mi450-helios", "racks": 128}, storage=FIXED8,
                    frontend={"leaf": "SSE-T8032", "spine": "SSE-T8164", "leaf_scope": "su"})
         fe = d["networks"]["frontend"]
         self.assertEqual((fe["tiers"], fe["pods"], fe["spines_per_pod"], fe["spines"], fe["superspines"],
@@ -188,7 +192,7 @@ class BackendSizing(unittest.TestCase):
             self.assertGreaterEqual(pd["spine_up"] * fe["ss_speed"], pd["spine_down"] * fe["up_speed"])
         self.assertIn("1 to each pod spine", all_svgs(d)["frontend"])
         # default Helios front-end (SSE-T8164) at 128 racks stays 2-tier: 64 spines, 64 x 400G per leaf
-        fe = design(cluster={"platform": "mi450-helios", "racks": 128})["networks"]["frontend"]
+        fe = design(cluster={"platform": "mi450-helios", "racks": 128}, storage=FIXED8)["networks"]["frontend"]
         self.assertEqual((fe["tiers"], fe["spines"], fe["up_per_leaf"], fe["up_speed"]), (2, 64, 64, 400))
 
     def test_frontend_224_helios_racks_three_tier_pods(self):
@@ -196,7 +200,7 @@ class BackendSizing(unittest.TestCase):
         # 56 racks = 32 leaves (16 dual-homed pairs, 32 x 800G up) and 32 spines each; storage / control / border
         # leaves in a 2-spine services pod. Super-spines in 2 planes of 64: spines 1-16 of every pod + services
         # spine 1 -> plane 1, spines 17-32 + services spine 2 -> plane 2; each spine 64 x 400G up (non-blocking)
-        d = design(cluster={"platform": "mi450-helios", "racks": 224})
+        d = design(cluster={"platform": "mi450-helios", "racks": 224}, storage=FIXED8)
         fe = d["networks"]["frontend"]
         self.assertEqual((fe["tiers"], fe["leaves"], fe["up_per_leaf"], fe["up_speed"]), (3, 128, 32, 800))
         self.assertEqual([(pd["kind"], pd["leaves"], pd["spines"]) for pd in fe["pod_plan"]],
@@ -213,17 +217,16 @@ class BackendSizing(unittest.TestCase):
                       "every compute pod + services spine 2", " ".join(fe["notes"]))
         svg = all_svgs(d)["frontend"]
         for txt in ("Super-spine", "x128 SSE-T8164", "2 planes x 64", "Plane 1 \u00b7 SS1\u2013SS64 \u00b7 spines 1\u201316",
-                    "Plane 2 \u00b7 SS1\u2013SS64 \u00b7 spines 17\u201332", "Compute pod 1 \u00b7 32 spines \u00b7 R001\u2013R056",
-                    "Services pod 5 \u00b7 2 spines", "32 x 800G per leaf \u00b7 1 to each pod spine",
-                    "4 x 800G per leaf \u00b7 2 to each pod spine",
-                    # leaf layer drawn per 7-rack SU with its 2 leaf pairs; a rack split over both pairs says so
-                    "SU 1 \u00b7 R001\u2013R007 \u00b7 7 racks \u00b7 2 leaf pairs", "LP01 A", "LP02 B",
-                    "to LP01+LP02", "SU 32 \u00b7 R218\u2013R224",
-                    # grouped by compute pod: 8 x 7-rack SUs per 56-rack pod, pods 1, 2 and 4 drawn
-                    "Compute pod 1 \u00b7 SU 1\u20138 (8 SUs) \u00b7 R001\u2013R056", "6 more SUs", "1 more pod"):
+                    "Plane 2 \u00b7 SS1\u2013SS64 \u00b7 spines 17\u201332", ">Compute pod 1<", "Pod spines \u00b7 32 x SSE-T8164",
+                    ">Services pod 5<", "Pod spines \u00b7 2 x SSE-T8164", "control, storage, border leaf pairs", "32 x 800G per leaf \u00b7 1 to each pod spine",
+                    "4 x 800G per leaf \u00b7 2 per spine",
+                    # grouped by compute pod (8 x 7-rack SUs per 56-rack pod, pods 1, 2 and 4 drawn): each pod
+                    # shows its first and last leaf pair, the pair count and one endpoint box
+                    "SU 1\u20138 \u00b7 R001\u2013R056 \u00b7 56 racks", "16 leaf pairs (32 leaves), 2 drawn",
+                    "LP01 A", "LP16 B", "LP64 B", "56 racks (R169\u2013R224)", "1 more pod"):
             self.assertIn(txt, svg)
         # leaf ports filled across the cluster: 126 leaves, the last compute pod part-filled (30 leaves)
-        fe = design(cluster={"platform": "mi450-helios", "racks": 224},
+        fe = design(cluster={"platform": "mi450-helios", "racks": 224}, storage=FIXED8,
                     frontend={"leaf_scope": "cluster"})["networks"]["frontend"]
         self.assertEqual([pd["leaves"] for pd in fe["pod_plan"]], [32, 32, 32, 30, 6])
         self.assertEqual((fe["spines"], fe["superspines"]), (130, 128))
@@ -237,12 +240,14 @@ class BackendSizing(unittest.TestCase):
             self.assertEqual(sum(r["switches_total"] for r in br["rows"]), s["switch_count"])
             self.assertEqual(sum(r["optics_total"] for r in br["rows"]) + br["spares"]["optics"], s["optics_total"])
             self.assertEqual(sum(r["cables_total"] for r in br["rows"]) + br["spares"]["cables"], s["cables_total"])
-        d = design(cluster={"platform": "mi450-helios", "racks": 224})
+        d = design(cluster={"platform": "mi450-helios", "racks": 224}, storage=FIXED8)
         rows = {r["network"]: r for r in d["summary"]["by_role"]["rows"]}
         be = {x["role"]: x["qty"] for x in rows["backend"]["switches"]}
         fe = {x["role"]: x["qty"] for x in rows["frontend"]["switches"]}
-        self.assertEqual((be["Leaf"], be["Spine"]), (512, 256))              # 4 planes x (128 leaves, 64 spines)
-        self.assertEqual((fe["Leaf"], fe["Spine"], fe["Super-spine"]), (128, 130, 128))
+        self.assertEqual((be["Leaf \u2014 SSE-T8264S"], be["Spine \u2014 SSE-T8264S"]), (512, 256))   # 4 planes x (128, 64)
+        self.assertEqual((fe["Leaf \u2014 SSE-T8164"], fe["Spine \u2014 SSE-T8164"], fe["Super-spine \u2014 SSE-T8164"]),
+                         (128, 130, 128))
+        self.assertIn("Access (network racks) \u2014 SSE-G3850", [x["role"] for x in rows["oob"]["switches"]])
         self.assertIn("Spine \u2013 super-spine", [x["role"] for x in rows["frontend"]["optics"]])
         self.assertIn("oob", rows)
         self.assertIn("Switches by role", to_markdown(d))
@@ -437,6 +442,60 @@ class GB300Nic(unittest.TestCase):
             assert "NIC8" not in svg
 
 
+
+class CablingChains(unittest.TestCase):
+    def test_box_chain_and_wiring(self):
+        from aifabric.cabling import cabling_plan
+        d = run_design({"cluster": {"platform": "mi450-helios", "racks": 28},
+                        "backend": {"leaf": "SSE-T8264C", "spine": "SSE-T8264C", "planes": 4}})
+        cs = cabling_plan(d)
+        nl = [c for c in cs if c["network"] == "backend" and c["tier"] == "nic-leaf"][0]
+        self.assertEqual((nl["a"]["role"], nl["b"]["role"]), ("Host", "Leaf"))
+        self.assertEqual([x["kind"] for x in nl["chain"]], ["cable", "shuffler", "cable"])
+        sh = nl["shuffle"] if "shuffle" in nl else d["networks"]["backend"]["links"][0]["shuffle"]
+        self.assertEqual(nl["shufflers"], sh["count"])
+        self.assertEqual(nl["cables"], sh["nic_jumpers"] + sh["sw_jumpers"])
+        w = nl["wiring"]
+        self.assertEqual((len(w["ins"]), len(w["outs"])), (4, 4))
+        # every output gets 8 lanes (one full MMC-16 leaf port); every input sends out all 8 of its lanes
+        lanes = lambda x: int(x["label"].split(" x ")[0])
+        for o in range(4):
+            self.assertEqual(sum(lanes(x) for x in w["wires"] if x["b"] == o), 8)
+        for i in range(4):
+            self.assertEqual(sum(lanes(x) for x in w["wires"] if x["a"] == i), 8)
+        # the example box is named from the port map: trays + OSFP ports in, plane / leaf / port out
+        self.assertIn("SH-SU1-R1-G1-001", w["title"])
+        self.assertEqual(w["ins"][2], "Y cable 3\nTray R001-T05 \u00b7 OSFP1/1 (NIC1)\nTray R001-T06 \u00b7 OSFP1/1 (NIC1)")
+        self.assertEqual(w["outs"], ["Plane 1 \u00b7 Leaf P1-SU1-L1\nport 1 (MMC-16)", "Plane 1 \u00b7 Leaf P1-SU1-L1\nport 2 (MMC-16)",
+                                     "Plane 2 \u00b7 Leaf P2-SU1-L1\nport 1 (MMC-16)", "Plane 2 \u00b7 Leaf P2-SU1-L1\nport 2 (MMC-16)"])
+        roles = {(c["tier"], c["a"]["role"], c["b"]["role"]) for c in cs if c["network"] == "backend"}
+        self.assertIn(("leaf-spine", "Leaf", "Spine"), roles)
+
+    def test_pluggable_trunk_says_mpo12(self):
+        # SSE-T8264S (pluggable OSFP1600, 2 x MPO-12 per 1.6T port): no MMC connector anywhere in the cabling cards
+        import json
+        from aifabric.cabling import cabling_plan
+        cs = cabling_plan(run_design({"cluster": {"platform": "mi450-helios", "racks": 336}}))
+        self.assertNotIn("MMC", json.dumps(cs))
+        w = [c for c in cs if c["network"] == "backend" and c["tier"] == "nic-leaf"][0]["wiring"]
+        self.assertEqual(w["outs"][0], "Plane 1 \u00b7 Leaf P1-SU1-L1\nport 1 (MPO-12 #1)")
+        self.assertEqual(w["ins"][1], "NIC port 2\nTray R001-T02 \u00b7 OSFP1/1 (NIC1)")
+
+    def test_fabric_shuffler_cable(self):
+        from aifabric.cabling import cabling_plan
+        d = run_design({"cluster": {"platform": "mi450-helios", "racks": 336},
+                        "backend": {"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}})
+        ls = [c for c in cabling_plan(d) if c["network"] == "backend" and c["tier"] == "leaf-spine"][0]
+        self.assertEqual([x["kind"] for x in ls["chain"]], ["shuffler-cable"])
+        self.assertEqual((ls["shufflers"], ls["cables"]), (12288, 0))
+        self.assertEqual(len(ls["wiring"]["wires"]), 4)
+        self.assertEqual(ls["wiring"]["ins"], ["Plane 1 \u00b7 Leaf P1-SU1-L1\nuplink port 33",
+                                               "Plane 1 \u00b7 Leaf P1-SU1-L2\nuplink port 33"])
+        self.assertEqual(ls["wiring"]["outs"][1], "Plane 1 \u00b7 Spine P1-S02\nport 1")
+        nl = [c for c in cabling_plan(d) if c["network"] == "backend" and c["tier"] == "nic-leaf"][0]
+        self.assertEqual(nl["shufflers"], 6144)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -444,7 +503,7 @@ if __name__ == "__main__":
 class Multiplane(unittest.TestCase):
     def test_b300_port_split_four_planes(self):
         d = design(cluster={"platform": "hgx-b300", "gpus": 8192},
-                   backend={"planes": 4, "uplink_speed": "match"})
+                   backend={"planes": 4, "uplink_speed": "match", "shuffle_form": "cassette"})
         be = d["networks"]["backend"]
         # ConnectX-8 = 2 x 400G ports per GPU: 2 port groups x each port to 2 planes at 200G
         self.assertEqual((be["planes"], be["nic_groups"], be["port_split"], be["endpoint_speed"]), (4, 2, 2, 200))
@@ -462,7 +521,7 @@ class Multiplane(unittest.TestCase):
         self.assertGreater(be["planes"], 1)
 
     def test_128k_b300_on_th5_goes_three_tier(self):
-        d = design(cluster={"platform": "hgx-b300", "gpus": 131072})
+        d = design(cluster={"platform": "hgx-b300", "gpus": 131072}, storage=FIXED8)
         be = d["networks"]["backend"]
         self.assertEqual(be["plane"]["leaf_model"], "SSE-T8164")
         self.assertEqual(be["plane"]["tiers"], 3)
@@ -876,6 +935,71 @@ class HeliosCage(unittest.TestCase):
         self.assertTrue(h["summary"]["checks_passed"], h["checks"])
 
 
+class StorageSizing(unittest.TestCase):
+    def test_nodes_from_per_gpu_target(self):
+        # 1024 H100, good tier 1 / 0.5 GB/s per GPU on 40 / 20 GB/s nodes: 26 nodes either way
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, storage={"sizing": "per_gpu", "checkpoint_params_b": 405})
+        p = d["networks"]["storage"]["plan"]
+        self.assertEqual((p["tier"], p["nodes_by_read"], p["nodes_by_write"], p["nodes"]), ("good", 26, 26, 26))
+        self.assertEqual(p["nic_ceiling_per_gpu"], 6.25)                    # 2 x 200G per 8 GPUs
+        self.assertEqual(p["checkpoint"]["size_tb"], 6.48)
+        self.assertEqual(d["networks"]["frontend"]["classes"][-1]["count"], 26)
+        self.assertGreaterEqual(len(p["guidelines"]), 8)
+        self.assertIn("Storage design guidelines", to_markdown(d))
+        # small cluster: the minimum node count wins; high tier scales up
+        self.assertEqual(design(cluster={"platform": "mi450-helios", "racks": 2},
+                                storage={"sizing": "per_gpu"})["networks"]["storage"]["plan"]["nodes"], 4)
+        hi = design(cluster={"platform": "hgx-h100", "gpus": 1024}, storage={"sizing": "per_gpu", "tier": "high"})
+        self.assertEqual(hi["networks"]["storage"]["plan"]["nodes"], 103)
+
+    def test_diagram_draws_every_storage_leaf_pair(self):
+        # high tier: 103 storage nodes -> 4 storage leaves = 2 pairs; the diagram must show both, with each
+        # leaf's share of the storage ports (not all 103 on one leaf)
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, storage={"sizing": "per_gpu", "tier": "high"})
+        self.assertEqual(d["networks"]["frontend"]["service_leaf_groups"]["storage"], 4)
+        svg = all_svgs(d)["frontend"]
+        for txt in ("Storage leaf pairs \u00b7 2 pairs (4 leaves)", "ST-LP01 A", "ST-LP02 B", "52 nodes", "51 nodes",
+                    "52 x 400G"):
+            self.assertIn(txt, svg)
+        self.assertNotIn("103 x 400G", svg)
+
+    def test_default_is_fixed_node_count(self):
+        # fixed 8 nodes by default; the plan still reports what the good tier would need
+        p = design(cluster={"platform": "hgx-h100", "gpus": 1024})["networks"]["storage"]["plan"]
+        self.assertEqual((p["sizing"], p["nodes"], p["nodes_sized"]), ("fixed", 8, 26))
+
+    def test_fixed_and_saved_designs_keep_their_node_count(self):
+        d = design(cluster={"platform": "hgx-h100", "gpus": 1024}, storage={"nodes": 16})   # YAML naming nodes
+        p = d["networks"]["storage"]["plan"]
+        self.assertEqual((p["sizing"], p["nodes"], p["nodes_sized"]), ("fixed", 16, 26))
+        self.assertTrue(any("26 nodes are needed" in w for w in p["warnings"]))
+
+    def test_too_many_converged_nodes_explains(self):
+        d = run_design({"cluster": {"platform": "hgx-b300", "gpus": 131072}, "storage": {"sizing": "per_gpu"}})
+        self.assertFalse(d["ok"])
+        self.assertIn("dedicated storage fabric", d["error"])
+
+
+class FrontendDefaults(unittest.TestCase):
+    def test_small_helios_frontend_uses_2_spines(self):
+        # border / service leaves are lightly loaded: they must not push a 2-rack front end to 3 spines
+        for racks in (2, 4):
+            fe = run_design({"cluster": {"platform": "mi450-helios", "racks": racks}})["networks"]["frontend"]
+            self.assertEqual(fe["spines"], 2)
+
+    def test_default_leaf_is_8164_not_8196(self):
+        from aifabric.design import DEFAULTS
+        self.assertEqual(DEFAULTS["frontend"]["leaf"], "SSE-T8164")
+        self.assertEqual(DEFAULTS["storage"]["leaf"], "SSE-T8164")
+        self.assertEqual(DEFAULTS["frontend"]["service_leaves"], "dedicated")
+
+    def test_h100_1024_compute_leaves_have_equal_uplinks(self):
+        # storage / head nodes on their own leaf pairs: every SU's compute leaves carry the same load
+        fe = run_design({"cluster": {"platform": "hgx-h100", "gpus": 1024}})["networks"]["frontend"]
+        self.assertEqual(fe["service_leaves"], 4)
+        self.assertEqual(sorted(set(g["uplinks"] for g in fe["leaf_groups"]["groups"])), [16])
+
+
 class Shuffles(unittest.TestCase):
     def spec(self, plat, size, **be):
         d = design(cluster=dict(platform=plat, **size), backend=be)
@@ -887,17 +1011,26 @@ class Shuffles(unittest.TestCase):
         cpo = {"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}
         self.assertEqual(self.spec(*vr, planes=8)[1]["size"], "4x4")      # 1.6T dual MPO both ends
         self.assertEqual(self.spec(*vr, planes=4)[1]["size"], "2x2")
-        self.assertEqual(self.spec(*vr, planes=8, **cpo)[1]["size"], "4x8")   # MMC-16 switch side
-        self.assertEqual(self.spec(*vr, planes=4, **cpo)[1]["size"], "2x4")
+        self.assertEqual(self.spec(*vr, planes=8, **cpo)[1]["size"], "4x4")   # per-rail MMC-16 box, 8 trays
+        self.assertEqual(self.spec(*vr, planes=8, shuffle_box=2, **cpo)[1]["size"], "4x8")   # 2x2 unfit: trunk
+        self.assertEqual(self.spec(*vr, planes=4, **cpo)[1]["size"], "4x4")   # per-rail MMC-16 box, 8 trays
+        self.assertEqual(self.spec(*vr, planes=4, **cpo)[1]["form"], "box")
         self.assertEqual(self.spec("mi450-helios", {"racks": 28}, planes=8)[1]["size"], "4x4")
         self.assertEqual(self.spec("hgx-b300", {"gpus": 8192}, planes=4)[1]["size"], "2x2")
         self.assertIsNone(self.spec(*vr, planes=2)[1])                    # no split -> no shuffle
         self.assertIsNone(self.spec(*vr, planes=8, cabling="harness")[1])
 
+    def test_trunk_cables_are_default(self):
+        d = design(cluster={"platform": "hgx-b300", "gpus": 128}, backend={"planes": 4})
+        sh = d["networks"]["backend"]["links"][0]["shuffle"]
+        self.assertEqual((sh["form"], sh["size"]), ("trunk", "2x2"))
+        self.assertEqual(bom_prefix(d, "Shuffler trunk cable 2x2"), 128)
+        self.assertEqual(bom_prefix(d, "Fiber shuffle cassette"), 0)
+
     def test_bom_uses_cassettes_not_harnesses(self):
-        d, sh = self.spec("vr-nvl144", {"racks": 112}, planes=8)
+        d, sh = self.spec("vr-nvl144", {"racks": 112}, planes=8, shuffle_form="cassette")
         self.assertEqual(sh["count"], 8 * 4 * 2 * 63)                   # SUs x rails x port groups x ceil(252/4)
-        parts = [c["part"] for c in d["bom"]["consolidated"]]
+        parts = [c["part"] for c in d["bom"]["consolidated"] if "backend" in c["networks"]]
         self.assertTrue(any(p.startswith("Fiber shuffle cassette 4x4") for p in parts))
         self.assertFalse(any("breakout harness" in p for p in parts if "MPO-16" in p))
         self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 112 * 18 * 4)   # NIC: dual MPO-12
@@ -912,7 +1045,8 @@ class Shuffles(unittest.TestCase):
 
 class LayoutLengths(unittest.TestCase):
     def test_rows_and_racks(self):
-        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"racks_per_su": 14})
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8, "shuffle_form": "cassette"},
+                   su={"racks_per_su": 14})
         lo = d["layout"]
         self.assertEqual(len([r for r in lo["rows"] if r["kind"] == "compute"]), 4)   # one 14-rack SU per row
         self.assertEqual(lo["compute_racks"], 56)
@@ -925,7 +1059,8 @@ class LayoutLengths(unittest.TestCase):
         self.assertEqual(lo["leaf_racks"], 16)         # port optimized: 32 back-end leaves per SU / 8 per rack
 
     def test_length_histograms_match_bom(self):
-        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8}, su={"racks_per_su": 14})
+        d = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8, "shuffle_form": "cassette"},
+                   su={"racks_per_su": 14})
         cl = d["layout"]["cable_lengths"]
         self.assertEqual(sum(cl["nic"].values()), 1008 * 8)        # one jumper per NIC port
         self.assertEqual(sum(cl["sw"].values()), 2016 * 4)         # one per cassette output
@@ -963,7 +1098,8 @@ class HeliosReference(unittest.TestCase):
         with open(os.path.join(ROOT, "examples", "helios-140rack-4plane.yaml")) as fh:
             cls.d = run_design(yaml.safe_load(fh))
         # platform defaults alone must give the same design
-        cls.d2 = run_design({"cluster": {"platform": "mi450-helios", "racks": 140}, "backend": {"planes": 4}})
+        cls.d2 = run_design({"cluster": {"platform": "mi450-helios", "racks": 140}, "backend": {"planes": 4},
+                             "storage": FIXED8})
 
     def sw(self, d, net, role):
         return sum(s["qty"] for s in d["networks"][net]["switches"] if s["role"] == role)
@@ -978,6 +1114,89 @@ class HeliosReference(unittest.TestCase):
             self.assertEqual((pl["up_per_leaf"], pl["up_speed"], pl["spines"], pl["links_per_leaf_spine"]),
                              (64, 800, 64, 1))
             self.assertEqual(pl["leaf_down_links"][0], 126)          # 63 x 800G = 126 x 400G per leaf
+
+    def test_cpo_mmc16_shuffler_box(self):
+        """Per rail: MMC-16 to 2x MPO-8 Y cable joins one NIC port on 2 trays; a 4x4 MMC-16 box takes 4 Y cables
+        (8 trays of one rail) and gives one straight MMC-16 cable per plane output to the 8264C."""
+        from aifabric.portmap import BackendPortMap
+        for P, boxes, straight in ((4, 264, 1040), (8, 256, 1024)):
+            d = design(cluster={"platform": "mi450-helios", "racks": 14},
+                       backend={"planes": P, "leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+            sh = [l for l in d["networks"]["backend"]["plane"]["links"] if l["tier"] == "nic-leaf"][0]["shuffle"]
+            self.assertEqual((sh["form"], sh["size"], sh["group_nodes"]), ("box", "4x4", 8))
+            self.assertEqual((sh["count"], sh["nic_jumpers"], sh["sw_jumpers"]), (boxes, 252 * 4, straight))
+            parts = {c["part"]: c for c in d["bom"]["consolidated"]}
+            self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 shuffler box 4x4")), boxes)
+            self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 to 2x MPO-8")), 1008)
+            self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 to MMC-16")), straight)
+            pm = BackendPortMap(d)
+            v = pm.verify()
+            self.assertTrue(v["ok"], v)
+            self.assertEqual(v["shuffles"], boxes)
+            # a box holds one rail of one plane group; each output is one leaf port (one plane, one rail)
+            outs, rails = {}, {}
+            for r in pm.nic_rows(su=1):
+                outs.setdefault((r[18], r[20]), set()).add((r[11], str(r[12]).split("/")[0]))
+                rails.setdefault(r[18], set()).add(r[10])
+            self.assertTrue(all(len(x) == 1 for x in outs.values()))
+            self.assertTrue(all(len(x) == 1 for x in rails.values()))
+        # 2 planes: the Y cable's 8 lanes are one plane of one rail -> straight to the leaf, no box
+        d = design(cluster={"platform": "mi450-helios", "racks": 14},
+                   backend={"planes": 2, "leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        sh = [l for l in d["networks"]["backend"]["plane"]["links"] if l["tier"] == "nic-leaf"][0]["shuffle"]
+        self.assertEqual((sh["form"], sh["count"]), ("ydirect", 1008))
+        self.assertFalse(any("shuffler box" in c["part"] for c in d["bom"]["consolidated"]))
+        self.assertTrue(BackendPortMap(d).verify()["ok"])
+        # a 2x2 box (4 trays) cannot fill a leaf port at 8 planes: falls back with a note
+        d = design(cluster={"platform": "mi450-helios", "racks": 14},
+                   backend={"planes": 8, "leaf": "SSE-T8264C", "spine": "SSE-T8264C", "shuffle_box": 2})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertNotEqual([l for l in pl["links"] if l["tier"] == "nic-leaf"][0]["shuffle"]["form"], "box")
+        self.assertTrue(any("does not fit" in n for n in pl["notes"]))
+
+    def test_shuffler_boxes_take_1u_each_in_layout(self):
+        for lay, patch in (({}, 144), ({"boxes_in_leaf_racks": True}, 72)):
+            d = design(cluster={"platform": "mi450-helios", "racks": 336},
+                       backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}, layout=lay)
+            lo = d["layout"]
+            boxes = [x for r in lo["racks"] for x in r["devices"] if x["model"] == "MMC-16 shuffler box 4x4"]
+            self.assertEqual(len(boxes), 6144)
+            self.assertTrue(all(x["ru"] == 1 for x in boxes))
+            # 256 boxes per SU of 252 trays: 6 x 48U racks per SU (24 SUs), or 3 when leaf racks take 4 x 28U
+            self.assertEqual(lo["patch_racks"], patch)
+            self.assertFalse([r["rack"] for r in lo["racks"] if r["ru_used"] > lo["options"]["usable_ru"]])
+
+    def test_cpo_leaf_spine_shuffler_cable(self):
+        """CPO leaf uplinks split 2 x 800G to 64 spines: 2x2 MMC-16 shuffler cables, no harnesses or jumpers."""
+        from aifabric.portmap import BackendPortMap
+        d = design(cluster={"platform": "mi450-helios", "racks": 336},
+                   backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        pl = d["networks"]["backend"]["plane"]
+        self.assertEqual((d["networks"]["backend"]["planes"], pl["spines"], pl["up_per_leaf"], pl["up_speed"]),
+                         (8, 64, 64, 800))
+        fs = [l for l in pl["links"] if l["tier"] == "leaf-spine"][0]["fabric_shuffle"]
+        self.assertEqual((fs["size"], fs["per_plane"], fs["count"]), ("2x2", 96 // 2 * 32, 12288))
+        ls = [c for c in d["bom"]["consolidated"] if "backend" in c["networks"] and c["section"] == "Cables"
+              and "leaf-spine" in str(c.get("notes", "")) or c["part"].startswith("MMC-16 shuffler cable")]
+        self.assertEqual(sum(c["qty"] for c in ls if c["part"].startswith("MMC-16 shuffler cable 2x2")), 12288)
+        self.assertFalse(any("harness" in c["part"] for c in d["bom"]["consolidated"]
+                             if c["networks"] == "backend"))
+        v = BackendPortMap(d).verify()
+        self.assertTrue(v["ok"], v)
+        # native 1.6T uplinks (no split) keep plain MMC-16 jumpers
+        d = design(cluster={"platform": "mi450-helios", "racks": 14},
+                   backend={"planes": 8, "leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        self.assertIsNone([l for l in d["networks"]["backend"]["plane"]["links"]
+                           if l["tier"] == "leaf-spine"][0].get("fabric_shuffle"))
+
+    def test_bom_summary_names_shuffler_box_parts(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 336},
+                   backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
+        be = [r for r in d["summary"]["by_role"]["rows"] if r["network"] == "backend"][0]
+        roles = {x["role"]: x["qty"] for x in be["cables"]}
+        self.assertEqual(roles["NIC \u2013 leaf: MMC-16 shuffler box 4x4"], 6144)
+        self.assertEqual(roles["NIC \u2013 leaf: MMC-16 to 2x MPO-8 SMF Y cable"], 336 * 18 * 4)
+        self.assertEqual(roles["NIC \u2013 leaf: MMC-16 to MMC-16 SMF straight cable"], 24576)
 
     def test_trunk_shuffles(self):
         d = self.d
@@ -1025,12 +1244,58 @@ class HeliosReference(unittest.TestCase):
             self.assertEqual(lo["compute_rack_width_m"], 1.2)
             rows = lo["rows"]
             compute = [r for r in rows if r["kind"] == "compute"]
-            core = [r for r in rows if r["kind"] == "core"]
+            core = [r for r in rows if r["kind"] != "compute"]
             self.assertEqual(compute[0]["length_m"], 9.6)            # 7 x 1.2 m + 2 network racks x 0.6 m
             self.assertEqual(lo["core_racks_per_row"], 16)
             self.assertTrue(all(r["length_m"] <= compute[0]["length_m"] for r in core))
             xs = sorted(r["x_m"] for r in lo["compute_rack_positions"] if r["row"] == 1)
             self.assertEqual(round(xs[1] - xs[0], 2), 1.2)
+
+    def test_hall_rows_kept_apart(self):
+        # back-end spines, front-end spines and the service pod (its leaf racks, storage and control nodes) each
+        # get their own rows; management switches have no racks of their own
+        lo = self.d["layout"]
+        self.assertEqual(lo["unit"], "Rail pod")
+        kinds = [r["kind"] for r in lo["rows"] if r["kind"] != "compute"]
+        self.assertEqual(kinds, ["be-spine", "fe-spine", "storage"])
+        self.assertFalse([r for r in lo["racks"] if r["kind"] == "mgmt"])
+        self.assertEqual(lo["svc_leaf_racks"], 1)
+        last = max(r["row"] for r in lo["racks"])
+        self.assertEqual([r["kind"] for r in sorted(lo["racks"], key=lambda r: r["slot"]) if r["row"] == last],
+                         ["storage", "svc-leaf", "control"])          # service pod leaves between the node racks
+        from collections import Counter
+        placed = Counter(dv["name"].rsplit("-", 1)[0] for r in lo["racks"] for dv in r["devices"])
+        for net in ("inband", "oob"):
+            for sw in self.d["networks"][net]["switches"]:
+                if sw["role"] not in ("oob-leaf", "oob-access"):
+                    self.assertEqual(placed["%s-%s" % (net.upper()[:3], sw["role"])], sw["qty"], sw["role"])
+        usable = lo["options"]["usable_ru"]
+        self.assertTrue(all(r["ru_used"] <= usable for r in lo["racks"]))
+        by_rack = {r["rack"]: r for r in lo["racks"]}
+        for rk in lo["racks"]:
+            models = {dv["model"] for dv in rk["devices"]}
+            names = [dv["name"] for dv in rk["devices"]]
+            if rk["kind"] == "be-spine":
+                self.assertTrue(all(n.startswith("P") for n in names), names)
+            if rk["kind"] == "fe-spine":
+                self.assertTrue(all(n.startswith("FRO-spine") for n in names), names)
+            if rk["kind"] == "svc-leaf":
+                self.assertTrue({"FRO-border-leaf-01", "FRO-control-leaf-01", "FRO-storage-leaf-01"} <= set(names))
+            if rk["kind"] == "storage":
+                self.assertEqual(models, {"storage node"})
+            if rk["kind"] == "control":
+                self.assertEqual(models, {"head / login / control node"})
+        self.assertEqual(lo["storage_nodes"], 8)
+        self.assertEqual(lo["control_nodes"], 4)
+        self.assertEqual(sum(len(r["devices"]) for r in lo["racks"] if r["kind"] == "storage"), 8)
+        self.assertEqual(sum(len(r["devices"]) for r in lo["racks"] if r["kind"] == "control"), 4)
+        self.assertTrue(any(k.startswith("NET-RP1-LF") for k in by_rack))
+        fp = all_svgs(self.d)["floorplan"]
+        for txt in ("Rail pod 1", "Back-end spines", "Front-end spines", "Service pod", "Service pod leaf rack",
+                    "Back-end spine rack", "Front-end spine rack", "Storage node rack", "Control / head node rack"):
+            self.assertIn(txt, fp)
+        for txt in ("SU 1", "Management"):
+            self.assertNotIn(txt, fp)
 
     def test_checks_pass(self):
         for d in (self.d, self.d2):
@@ -1101,31 +1366,63 @@ class FrontendPodDiagram(unittest.TestCase):
     def test_su_layer_grouped_by_compute_pod(self):
         # 336 Helios racks: 24 x 14-rack SUs in 6 compute pods of 56 racks; the leaf layer shows pods 1, 2 and 6,
         # each framed with its SU / rack range and its first and last SU
-        d = design(cluster={"platform": "mi450-helios", "racks": 336})
+        d = design(cluster={"platform": "mi450-helios", "racks": 336}, storage=FIXED8)
         self.assertEqual(len([p for p in d["networks"]["frontend"]["pod_plan"] if p["kind"] == "compute"]), 6)
         svg = all_svgs(d)["frontend"]
-        for txt in ("Compute pod 1 \u00b7 SU 1\u20134 (4 SUs) \u00b7 R001\u2013R056 \u00b7 56 racks",
-                    "Compute pod 2 \u00b7 SU 5\u20138 (4 SUs) \u00b7 R057\u2013R112",
-                    "Compute pod 6 \u00b7 SU 21\u201324 (4 SUs) \u00b7 R281\u2013R336",
-                    "SU 4 \u00b7 R043\u2013R056", "SU 5 \u00b7 R057\u2013R070", "2 more SUs", "in pod 1",
-                    "3 more pods"):
+        for txt in (">Compute pod 1<", "SU 1\u20134 \u00b7 R001\u2013R056 \u00b7 56 racks",
+                    ">Compute pod 2<", "SU 5\u20138 \u00b7 R057\u2013R112",
+                    ">Compute pod 6<", "SU 21\u201324 \u00b7 R281\u2013R336", ">Services pod 7<",
+                    # each pod drawn compactly: first and last leaf pair, the pair count, one endpoint box, the
+                    # pod's uplinks to its spines
+                    "16 leaf pairs (32 leaves), 2 drawn", "LP01 A", "LP16 B", "LP17 A", "LP96 B",
+                    "56 racks (R001\u2013R056) \u00b7 1,008 compute trays \u00b7 SU 1\u20134",
+                    "pod: 1,024 x 800G to 32 spines", "3 more pods"):
             self.assertIn(txt, svg)
-        self.assertNotIn("21 more SUs", svg)
+        for txt in ("LP02 A", "SU 4 \u00b7 R043\u2013R056", "more SUs"):      # inner pairs / SUs not drawn
+            self.assertNotIn(txt, svg)
+        # each pod frame starts above its spines: frame top < spine band top < leaf row
+        import re as _re
+        frame_y = min(float(v) for v in _re.findall(r'<rect x="[\d.]+" y="([\d.]+)"[^>]*stroke-dasharray="7 4"', svg))
+        spine_y = float(_re.search(r'<text x="[\d.]+" y="([\d.]+)"[^>]*>Pod spines', svg).group(1))
+        leaf_y = float(_re.search(r'<text x="[\d.]+" y="([\d.]+)"[^>]*>16 leaf pairs', svg).group(1))
+        self.assertLess(frame_y, spine_y)
+        self.assertLess(spine_y, leaf_y)
 
     def test_single_pod_has_no_pod_frames(self):
         svg = all_svgs(design(cluster={"platform": "mi450-helios", "racks": 96}))["frontend"]
-        self.assertNotIn("Compute pod 1 \u00b7", svg)
+        self.assertNotIn(">Compute pod 1<", svg)
+        self.assertNotIn("Pod spines", svg)
 
 
 class ExportNames(unittest.TestCase):
     def test_file_stem_uses_project_and_customer(self):
         from aifabric.export import file_stem
         self.assertEqual(file_stem({"project": {"name": "Helios 140 racks", "customer": "Acme Cloud"}}),
-                         "Helios-140-racks_Acme-Cloud")
-        self.assertEqual(file_stem({"project": {"name": "GB300 / Phase 1", "customer": ""}}), "GB300-Phase-1")
-        self.assertEqual(file_stem({"project": {"name": "Acme GB300", "customer": "acme"}}), "Acme-GB300")
-        self.assertEqual(file_stem({"project": {"name": "", "customer": "Acme"}}), "Acme")
-        self.assertEqual(file_stem({}), "design")
+                         "AI_Fabric_TG_Helios-140-racks_Acme-Cloud")
+        self.assertEqual(file_stem({"project": {"name": "GB300 / Phase 1", "customer": ""}}),
+                         "AI_Fabric_TG_GB300-Phase-1")
+        self.assertEqual(file_stem({"project": {"name": "Acme GB300", "customer": "acme"}}), "AI_Fabric_TG_Acme-GB300")
+        self.assertEqual(file_stem({"project": {"name": "", "customer": "Acme"}}), "AI_Fabric_TG_Acme")
+        self.assertEqual(file_stem({"project": {"name": "AI Fabric", "customer": "TG"}}), "AI_Fabric_TG")
+        self.assertEqual(file_stem({}), "AI_Fabric_TG")
+
+    def test_bom_summary_xlsx_has_only_that_tab(self):
+        import io
+        from openpyxl import load_workbook
+        from aifabric.export.xlsx import bom_summary_xlsx
+        d = design(cluster={"platform": "hgx-h100", "gpus": 256})
+        wb = load_workbook(io.BytesIO(bom_summary_xlsx(d)))
+        self.assertEqual(wb.sheetnames, ["BOM summary"])
+        ws = wb["BOM summary"]
+        last = [c.value for c in ws[ws.max_row]]
+        br, s = d["summary"]["by_role"], d["summary"]
+        self.assertEqual(last[0], "All networks")
+        self.assertEqual(last[2], sum(r["switches_total"] for r in br["rows"]))
+        self.assertEqual(last[4], s["optics_total"])
+        self.assertEqual(last[6], s["cables_total"])
+        labels = [ws.cell(row=r, column=1).value for r in range(1, ws.max_row + 1)]
+        for r in br["rows"]:
+            self.assertIn(r["label"], labels)
 
     def test_cli_outputs_named_after_project_and_customer(self):
         import tempfile
@@ -1133,5 +1430,6 @@ class ExportNames(unittest.TestCase):
         d = design(project={"name": "Lab 4", "customer": "Acme"}, cluster={"platform": "hgx-h100", "gpus": 256})
         with tempfile.TemporaryDirectory() as t:
             files = [os.path.basename(f) for f in write_outputs(d, t)]
-        self.assertIn("Lab-4_Acme-bom.xlsx", files)
-        self.assertTrue(all(f.startswith("Lab-4_Acme-") for f in files))
+        self.assertIn("AI_Fabric_TG_Lab-4_Acme-bom.xlsx", files)
+        self.assertIn("AI_Fabric_TG_Lab-4_Acme-bom-summary.xlsx", files)
+        self.assertTrue(all(f.startswith("AI_Fabric_TG_Lab-4_Acme-") for f in files))

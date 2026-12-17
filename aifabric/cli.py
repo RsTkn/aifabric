@@ -14,7 +14,7 @@ from .design import run_design
 def write_outputs(d, out_dir: str, topology=()) -> list:
     from .export.report import bom_csv, to_json, to_markdown
     from .export.svg import all_svgs
-    from .export.xlsx import to_xlsx
+    from .export.xlsx import bom_summary_xlsx, to_xlsx
     os.makedirs(out_dir, exist_ok=True)
     from .export import file_stem
     slug = file_stem(d["config"])
@@ -27,6 +27,7 @@ def write_outputs(d, out_dir: str, topology=()) -> list:
         files.append(p)
 
     put("bom.xlsx", to_xlsx(d), "wb")
+    put("bom-summary.xlsx", bom_summary_xlsx(d), "wb")
     put("design.md", to_markdown(d))
     put("bom.csv", bom_csv(d))
     put("design.json", to_json(d))
