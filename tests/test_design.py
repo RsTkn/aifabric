@@ -666,12 +666,15 @@ class ScalableUnits(unittest.TestCase):
         self.assertEqual(be["plane"]["num_su"], 8)
 
     def test_72_gpu_racks_below_96_default_to_3_rack_su(self):
+        # 3-rack SU at 2 planes only; more planes = slower legs, so the SU grows to fill the leaf with whole racks
         for plat in ("mi450-helios", "vr-nvl144", "gb300-nvl72"):
-            for planes in (2, 4, 8) if plat != "gb300-nvl72" else (2, 4):
-                self.assertEqual(self.su(plat, 56, planes)["su_racks"], 3, (plat, planes))
-        self.assertEqual(self.su("mi450-helios", 95, 4)["su_racks"], 3)
+            for planes, racks in ((2, 3), (4, 7), (8, 14)) if plat != "gb300-nvl72" else ((2, 3), (4, 7)):
+                for size in (15, 56):
+                    self.assertEqual(self.su(plat, size, planes)["su_racks"], racks, (plat, size, planes))
+        self.assertEqual(self.su("mi450-helios", 95, 2)["su_racks"], 3)
         self.assertEqual(self.su("mi450-helios", 96, 4)["su_racks"], 7)          # 96 racks and up: fill the leaf
-        self.assertEqual(self.su("mi450-helios", 56, 4, )["plane"]["num_su"], 19)
+        self.assertEqual(self.su("mi450-helios", 56, 2)["plane"]["num_su"], 19)
+        self.assertEqual(self.su("mi450-helios", 56, 4)["plane"]["num_su"], 8)
         d = design(cluster={"platform": "mi450-helios", "racks": 56}, backend={"planes": 4}, su={"racks_per_su": 7})
         self.assertEqual(d["networks"]["backend"]["su_racks"], 7)               # an explicit size still wins
         # 25 Helios racks: auto picks 2 planes (3-rack SU fills a 64 x 800G leaf), uplinks 1:1
@@ -1119,7 +1122,7 @@ class HeliosReference(unittest.TestCase):
         """Per rail: MMC-16 to 2x MPO-8 Y cable joins one NIC port on 2 trays; a 4x4 MMC-16 box takes 4 Y cables
         (8 trays of one rail) and gives one straight MMC-16 cable per plane output to the 8264C."""
         from aifabric.portmap import BackendPortMap
-        for P, boxes, straight in ((4, 264, 1040), (8, 256, 1024)):
+        for P, boxes, straight in ((4, 256, 1024), (8, 256, 1024)):
             d = design(cluster={"platform": "mi450-helios", "racks": 14},
                        backend={"planes": P, "leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
             sh = [l for l in d["networks"]["backend"]["plane"]["links"] if l["tier"] == "nic-leaf"][0]["shuffle"]
@@ -1344,7 +1347,8 @@ class FrontendDesignChoice(unittest.TestCase):
 
     def test_offered_for_3_rack_su_up_to_96_racks(self):
         for scope in ("cluster", "su"):
-            d = design(cluster={"platform": "gb300-nvl72", "racks": 24}, frontend={"leaf_scope": scope})
+            d = design(cluster={"platform": "gb300-nvl72", "racks": 24}, backend={"planes": 2},
+                       frontend={"leaf_scope": scope})
             fe = d["networks"]["frontend"]
             self.assertEqual(d["networks"]["backend"]["su_racks"], 3)
             ch = fe["design_choice"]

@@ -308,11 +308,14 @@ def fabric_shuffle_spec(b: Dict[str, Any], plane: Dict[str, Any], P: int) -> Opt
 SU_AUTO_RACKS, SU_AUTO_BELOW = 3, 96
 
 
-def _su_cfg(cfg, cl) -> Dict[str, Any]:
-    """SU settings; with no racks_per_su set, 72-GPU racks below 96 racks default to a 3-rack SU (when it fits
-    the leaf) — 96 racks is where 3-rack SUs fill a 2-plane 2-tier fabric."""
+def _su_cfg(cfg, cl, planes: int = 2) -> Dict[str, Any]:
+    """SU settings; with no racks_per_su set, 72-GPU racks below 96 racks default to a 3-rack SU at 2 planes (when
+    it fits the leaf) — 96 racks is where 3-rack SUs fill a 2-plane 2-tier fabric. With more planes each NIC leg is
+    slower, a leaf takes more trays, and the SU grows to fill the leaf with whole racks (4 planes: 7 racks of 18
+    trays on 128 leaf ports, 8 planes: 14 racks)."""
     su = dict(cfg.get("su") or {})
-    if not su.get("racks_per_su") and cl["nodes_per_rack"] * cl["gpus_per_node"] == 72 and cl["racks"] < SU_AUTO_BELOW:
+    if (not su.get("racks_per_su") and cl["nodes_per_rack"] * cl["gpus_per_node"] == 72
+            and cl["racks"] < SU_AUTO_BELOW and planes <= 2):
         su["auto_racks"] = SU_AUTO_RACKS
     return su
 
@@ -353,7 +356,7 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
     ppc = int(nic.get("ports_per_cage", 1))
     plane = size_backend_plane(cl["nodes"], rails, speed, nic_e, cl["nodes"] * n_nics // ppc, leaf, spine, ss,
                                oversub, bool(b["rail_optimized"]), b["nic_media"], b["fabric_media"], P,
-                               up_speed, nodes_per_rack=npr, su_cfg=_su_cfg(cfg, cl))
+                               up_speed, nodes_per_rack=npr, su_cfg=_su_cfg(cfg, cl, P))
     shuffle = shuffle_spec(b, cl, nic, plane, G, S)
     fsh = fabric_shuffle_spec(b, plane, P)
     if fsh:
@@ -405,7 +408,7 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
                               "or the layout does not suit shuffle cassettes).")
     # capacity at full build-out, counted in whole SUs
     lp = leaf_plan(leaf, speed, oversub, up_speed)
-    su_n = su_nodes_for(lp["down_links_max"], npr, _su_cfg(cfg, cl))
+    su_n = su_nodes_for(lp["down_links_max"], npr, _su_cfg(cfg, cl, P))
     sg = spine_group(spine, lp["up_speed"])
     k_sp = sg.count * sg.split_factor(lp["up_speed"])
     ssg = spine_group(ss, lp["up_speed"])
