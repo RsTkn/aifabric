@@ -453,7 +453,7 @@ class CablingChains(unittest.TestCase):
         self.assertEqual((nl["a"]["role"], nl["b"]["role"]), ("Host", "Leaf"))
         self.assertEqual([x["kind"] for x in nl["chain"]], ["cable", "shuffler", "cable"])
         sh = nl["shuffle"] if "shuffle" in nl else d["networks"]["backend"]["links"][0]["shuffle"]
-        self.assertEqual(nl["shufflers"], sh["count"])
+        self.assertEqual((nl["shufflers"], nl["cassettes"]), (sh["boxes"], sh["count"]))
         self.assertEqual(nl["cables"], sh["nic_jumpers"] + sh["sw_jumpers"])
         w = nl["wiring"]
         self.assertEqual((len(w["ins"]), len(w["outs"])), (4, 4))
@@ -493,7 +493,7 @@ class CablingChains(unittest.TestCase):
                                                "Plane 1 \u00b7 Leaf P1-SU1-L2\nuplink port 33"])
         self.assertEqual(ls["wiring"]["outs"][1], "Plane 1 \u00b7 Spine P1-S02\nport 1")
         nl = [c for c in cabling_plan(d) if c["network"] == "backend" and c["tier"] == "nic-leaf"][0]
-        self.assertEqual(nl["shufflers"], 6144)
+        self.assertEqual((nl["shufflers"], nl["cassettes"]), (384, 6144))
 
 
 if __name__ == "__main__":
@@ -1129,7 +1129,9 @@ class HeliosReference(unittest.TestCase):
             self.assertEqual((sh["form"], sh["size"], sh["group_nodes"]), ("box", "4x4", 8))
             self.assertEqual((sh["count"], sh["nic_jumpers"], sh["sw_jumpers"]), (boxes, 252 * 4, straight))
             parts = {c["part"]: c for c in d["bom"]["consolidated"]}
-            self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 shuffler box 4x4")), boxes)
+            self.assertEqual((sh["boxes"], sh["per_box"]), (16, 16))          # 16 cassettes per 1RU box, per SU
+            self.assertEqual(sum(c["qty"] for k, c in parts.items()
+                                 if k.startswith("MMC-16 shuffler box, 16 x 4x4 cassettes")), 16)
             self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 to 2x MPO-8")), 1008)
             self.assertEqual(sum(c["qty"] for k, c in parts.items() if k.startswith("MMC-16 to MMC-16")), straight)
             pm = BackendPortMap(d)
@@ -1158,14 +1160,16 @@ class HeliosReference(unittest.TestCase):
         self.assertTrue(any("does not fit" in n for n in pl["notes"]))
 
     def test_shuffler_boxes_take_1u_each_in_layout(self):
-        for lay, patch in (({}, 144), ({"boxes_in_leaf_racks": True}, 72)):
+        for lay, patch in (({}, 24), ({"boxes_in_leaf_racks": True}, 0)):
             d = design(cluster={"platform": "mi450-helios", "racks": 336},
                        backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}, layout=lay)
             lo = d["layout"]
-            boxes = [x for r in lo["racks"] for x in r["devices"] if x["model"] == "MMC-16 shuffler box 4x4"]
-            self.assertEqual(len(boxes), 6144)
+            boxes = [x for r in lo["racks"] for x in r["devices"]
+                     if x["model"] == "MMC-16 shuffler box (16 x 4x4 cassettes)"]
+            self.assertEqual(len(boxes), 384)
             self.assertTrue(all(x["ru"] == 1 for x in boxes))
-            # 256 boxes per SU of 252 trays: 6 x 48U racks per SU (24 SUs), or 3 when leaf racks take 4 x 28U
+            self.assertTrue(boxes[0]["name"].startswith("SHB-SU1-01 (SH-SU1-R1-G1-001"))
+            # 256 cassettes per SU of 252 trays = 16 x 1RU boxes: one rack per SU (24 SUs), or the leaf racks' free RU
             self.assertEqual(lo["patch_racks"], patch)
             self.assertFalse([r["rack"] for r in lo["racks"] if r["ru_used"] > lo["options"]["usable_ru"]])
 
@@ -1197,7 +1201,7 @@ class HeliosReference(unittest.TestCase):
                    backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"})
         be = [r for r in d["summary"]["by_role"]["rows"] if r["network"] == "backend"][0]
         roles = {x["role"]: x["qty"] for x in be["cables"]}
-        self.assertEqual(roles["NIC \u2013 leaf: MMC-16 shuffler box 4x4"], 6144)
+        self.assertEqual(roles["NIC \u2013 leaf: MMC-16 shuffler box, 16 x 4x4 cassettes"], 384)
         self.assertEqual(roles["NIC \u2013 leaf: MMC-16 to 2x MPO-8 SMF Y cable"], 336 * 18 * 4)
         self.assertEqual(roles["NIC \u2013 leaf: MMC-16 to MMC-16 SMF straight cable"], 24576)
 

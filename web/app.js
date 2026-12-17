@@ -341,7 +341,8 @@ function cablingPane(list) {
     `Counts are for the whole cluster before spares; the BOM adds spares and splits cables by length. ` +
     `Where a shuffler is used, the drawing below the card shows how one shuffler is wired.</p>` +
     Object.entries(nets).map(([net, cs]) => `<h3>${esc(net)}</h3>` + cs.map((c) => {
-      const tot = [c.shufflers ? `${fmt(c.shufflers)} ${c.chain.some((x) => x.kind === "shuffler") ? "shuffler boxes" : "shuffler cables"}` : "",
+      const tot = [c.shufflers ? `${fmt(c.shufflers)} ${c.chain.some((x) => x.kind === "shuffler") ? "shuffler boxes" : "shuffler cables"}` +
+          (c.cassettes ? ` (${fmt(c.cassettes)} shuffle cassettes, up to ${c.per_box} per box)` : "") : "",
         c.cables ? `${fmt(c.cables)} cables${c.chain.some((x) => x.kind === "harness") ? " incl. harnesses" : ""}` : ""].filter(Boolean).join(" · ") +
         (c.chain.some((x) => x.kind === "shuffler-cable") ? " (the shuffle is built into the cable)" : "");
       return `<div class="ccard"><div class="chead"><b>${esc(c.tier_label)}</b>${c.note ? " · " + esc(c.note) : ""}` +

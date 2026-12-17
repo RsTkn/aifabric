@@ -139,10 +139,12 @@ def items_for_shuffle(lg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[st
         else:
             items += [
                 {"section": "Cables", "network": net,
-                 "part": "MMC-16 shuffler box %s (%dx MMC-16 tray side to %dx MMC-16 leaf side, %s)" % (
-                     sh["size"], sh["nic_conns"], sh["sw_conns"], fiber),
-                 "description": "One rail of %d trays (%d Y cables) in; one MMC-16 per plane of that rail out" % (
-                     sh["group_nodes"], sh["nic_conns"]), "qty": sh["count"], "notes": where},
+                 "part": "MMC-16 shuffler box, %d x %s cassettes (%dx MMC-16 tray side to %dx MMC-16 leaf side "
+                         "per cassette, %s)" % (sh["per_box"], sh["size"], sh["nic_conns"], sh["sw_conns"], fiber),
+                 "description": "Holds %d %s shuffle cassettes (%d used in all, boxes filled per SU); each cassette: "
+                                "one rail of %d trays (%d Y cables) in, one MMC-16 per plane of that rail out" % (
+                                    sh["per_box"], sh["size"], sh["count"], sh["group_nodes"], sh["nic_conns"]),
+                 "qty": sh["boxes"], "notes": where},
                 {"section": "Cables", "network": net, "part": "MMC-16 to 2x MPO-8 %s Y cable" % fiber,
                  "description": "Same NIC port (rail) on 2 trays (MPO-8 each) to one shuffler box input, "
                                 "length per floor plan", "qty": sh["nic_jumpers"], "notes": where + " — tray side",

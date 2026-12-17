@@ -78,7 +78,8 @@ def _wiring_box(sh: Dict[str, Any], lane_gbps: int) -> Dict[str, Any]:
         outs.append("Plane %d leaf%s" % (leg + 1, (" · trays %d–%d" % (half * T // opp + 1,
                                                                                   (half + 1) * T // opp))
                                                if opp > 1 else ""))
-    return {"kind": "box", "title": "Inside one MMC-16 shuffler box %s" % sh["size"], "conn": sh.get("sw_conn") or "MMC-16",
+    return {"kind": "box", "title": "Inside one %s shuffle cassette (%d per MMC-16 shuffler box)" % (
+                sh["size"], sh.get("per_box") or 1), "conn": sh.get("sw_conn") or "MMC-16",
             "in_title": "Tray side (one rail, %d trays)" % T, "out_title": "Leaf side (CPO MMC-16 ports)",
             "ins": ins, "outs": outs,
             "wires": [{"a": i, "b": o, "label": "%d x %dG" % (n, lane_gbps)} for (i, o), n in sorted(pairs.items())],
@@ -201,6 +202,8 @@ def link_chain(lg: Dict[str, Any], style: str = "2xdr4") -> Dict[str, Any]:
               "optic": b_opt["part"] if b_opt else ("CPO faceplate" if b["cage"] == "CPO" else ""),
               "ports": lg.get("b_total", lg["b_ports"] * m)},
         "chain": chain, "wiring": wiring, "shufflers": shufflers,
+        "cassettes": sh["count"] if sh and sh.get("form") == "box" else 0,
+        "per_box": sh.get("per_box") if sh and sh.get("form") == "box" else 0,
         "cables": sum(c["qty"] for c in chain if c["kind"] in ("cable", "harness")),
     }
 
@@ -252,6 +255,16 @@ def _name_example(d: Dict[str, Any], chains: List[Dict[str, Any]]) -> None:
             w["ins"] = ["%s %d\n" % (head, i + 1) + "\n".join(ins[i]) for i in range(len(w["ins"]))]
             w["outs"] = [outs[o] for o in range(len(w["outs"]))]
             w["title"] += " \u00b7 example: %s" % box
+            if w["kind"] == "box":
+                try:                                           # which shuffler box holds it (filled per SU)
+                    sh = [l for l in d["networks"]["backend"]["links"] if l["tier"] == "nic-leaf"][0]["shuffle"]
+                    _, su, r, g, i = box.split("-")
+                    nper = -(-int(d["networks"]["backend"]["su_nodes"]) // sh["group_nodes"])
+                    idx = ((int(r[1:]) - 1) * int(d["networks"]["backend"]["nic_groups"]) + int(g[1:]) - 1) * nper \
+                        + int(i) - 1
+                    w["title"] += " in shuffler box SHB-%s-%02d" % (su, idx // sh["per_box"] + 1)
+                except Exception:
+                    pass
             w["note"] = w["note"].replace(" Plane numbers are within the NIC's plane group.", "")
             w["in_title"] = "Host side (rail %s, %d trays)" % (box.split("-R")[1].split("-")[0],
                                                                len({t for v in ins.values() for t in v}))

@@ -223,8 +223,10 @@ def backend_svg(d: Dict[str, Any]) -> str:
             out.append(_r(lx0, sh_y, lw_all, 24, "#fff7ed", "#c2410c", 1, 4, dash="4 3"))
             if sh.get("form") == "box":
                 per_su = int(math.ceil(n_s / float(sh["group_nodes"]))) * sh["nics_per_node"]
-                lbl = "%d MMC-16 shuffler boxes %s · 1 rail of %d %ss (4 Y cables) -> %d leaf ports (one per plane)" % (
-                    per_su, sh["size"], sh["group_nodes"], term.split()[-1], sh["sw_conns"])
+                lbl = ("%d MMC-16 shuffler boxes (%d %s cassettes, %d per box) · each cassette: 1 rail of %d %ss "
+                       "(4 Y cables) -> %d leaf ports (one per plane)" % (
+                           int(math.ceil(per_su / float(sh.get("per_box") or 1))), per_su, sh["size"],
+                           sh.get("per_box") or 1, sh["group_nodes"], term.split()[-1], sh["sw_conns"]))
             elif sh.get("form") == "ydirect":
                 per_su = int(math.ceil(n_s / 2.0)) * sh["nics_per_node"]
                 lbl = "%d MMC-16 to 2x MPO-8 Y cables · 1 rail of 2 %ss -> 1 leaf port" % (per_su, term.split()[-1])

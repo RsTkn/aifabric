@@ -71,6 +71,7 @@ class Layout:
         self.fe_per_su = fe.get("per_su_leaves") if fe.get("enabled") else None
         self.fe_leaf_model = fe.get("leaf_model")
         self.pos: Dict[str, Tuple[float, float]] = {}
+        self.box_members: Dict[str, List[str]] = {}            # shuffler box -> the cassettes it holds
         self.rack_list: List[Dict[str, Any]] = []
         self.rows: List[Dict[str, Any]] = []
         be = nets["backend"]
@@ -135,6 +136,12 @@ class Layout:
                     for g in range(pm.G):
                         for i in range(int(math.ceil(n_s / float(T)))):
                             shuffles.append("SH-SU%d-R%d-G%d-%03d" % (s + 1, r + 1, g + 1, i + 1))
+                pb = max(int(pm.sh.get("per_box") or 1), 1)         # cassettes per shuffler box, filled per SU
+                cas, shuffles = shuffles, []
+                for j in range(0, len(cas), pb):
+                    bx = "SHB-SU%d-%02d" % (s + 1, j // pb + 1)
+                    self.box_members[bx] = cas[j:j + pb]
+                    shuffles.append(bx)
             elif pm.sh:
                 k = pm.sh["nic_conns"]
                 n_s = min(pm.su_nodes, self.nodes - s * pm.su_nodes)
@@ -214,21 +221,33 @@ class Layout:
                         self._fill([rk], split[i], 10 ** 6)
                     shs = list(g["shuffles"])
                     if box:
-                        model = "MMC-16 shuffler box %s" % self.pm.sh["size"]
+                        model = "MMC-16 shuffler box (%d x %s cassettes)" % (self.pm.sh.get("per_box") or 1,
+                                                                          self.pm.sh["size"])
+
+                        def holds(bx):
+                            m = self.box_members.get(bx) or [bx]
+                            return "%s (%s%s)" % (bx, m[0], (" \u2026 %s, %d cassettes" % (m[-1], len(m)))
+                                                  if len(m) > 1 else "")
+
+                        def at(bx, rk):
+                            for c in self.box_members.get(bx) or []:
+                                self.pos[c] = self.pos[rk["rack"]]
+                            self.pos[bx] = self.pos[rk["rack"]]
                         for i, f in enumerate(in_leaf):          # boxes first into the leaf racks' free RU
                             for _ in range(f // unit_ru):
                                 if not shs:
                                     break
                                 sh, rk = shs.pop(0), leafr[i]
-                                rk["devices"].append({"name": sh, "model": model, "ru": unit_ru,
+                                rk["devices"].append({"name": holds(sh), "model": model, "ru": unit_ru,
                                                       "u": rk["ru_used"] + 1})
                                 rk["ru_used"] += unit_ru
-                                self.pos[sh] = self.pos[rk["rack"]]
+                                at(sh, rk)
                         for i, sh in enumerate(shs):
                             rk = patch[i // cas_per_rack]
-                            rk["devices"].append({"name": sh, "model": model, "ru": unit_ru, "u": rk["ru_used"] + 1})
+                            rk["devices"].append({"name": holds(sh), "model": model, "ru": unit_ru,
+                                                  "u": rk["ru_used"] + 1})
                             rk["ru_used"] += unit_ru
-                            self.pos[sh] = self.pos[rk["rack"]]
+                            at(sh, rk)
                     else:
                         for i, sh in enumerate(shs):
                             rk = patch[i // cas_per_rack]

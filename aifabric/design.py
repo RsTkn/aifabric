@@ -30,9 +30,11 @@ DEFAULTS: Dict[str, Any] = {
     #   one rail: MMC-16 to 2x MPO-8 Y cable joins one NIC port on 2 trays, a box takes N Y cables (2N trays), straight
     #   MMC-16 cable box -> leaf (0 = off). auto = 4x4 (8 trays) at 4 and 8 planes; at 2 planes the Y cable goes
     #   straight to the leaf (no box)
+    # shuffles_per_box: N x N shuffle cassettes held by one MMC-16 shuffler box (1RU = 16 x 4x4); boxes are filled
+    #   per SU, so each SU's last box may be part full
     # uplink_speed may also be a number (e.g. 800): break leaf uplinks out to exactly that speed
     "backend": {"enabled": True, "leaf": None, "spine": None, "superspine": None, "cabling": "auto",
-                "shuffle_form": "trunk", "shuffle_box": "auto",
+                "shuffle_form": "trunk", "shuffle_box": "auto", "shuffles_per_box": 16,
                 "planes": "auto", "plane_mode": "auto", "uplink_speed": "auto",
                 "oversubscription": 1.0, "rail_optimized": True,
                 "nic_media": "dr", "fabric_media": "dr", "speed": None, "optics_style": "2xdr4"},
@@ -266,14 +268,19 @@ def box_spec(b: Dict[str, Any], cl: Dict[str, Any], nic: Dict[str, Any], plane: 
     T = 2 * n                                                  # trays per box (2 per Y cable)
     if (T * lpl) % lp or S * (T * lpl // lp) != n:
         return {"fits": False, "need": 4}
-    boxes = outs = 0
+    pb = max(int(b.get("shuffles_per_box") or 16), 1)         # 4x4 shuffle cassettes per shuffler box (1RU: 16)
+    cas = outs = enclosures = 0
     for n_i in sizes:
+        su_cas = 0
         for j in range(0, n_i, T):
-            m = min(T, n_i - j)                                # trays in this box
-            boxes += 1
+            m = min(T, n_i - j)                                # trays in this cassette
+            su_cas += 1
             outs += S * ceil_div(m * lpl, lp)
+        cas += su_cas
+        enclosures += ceil_div(su_cas * nics, pb)              # boxes filled per SU (kept beside its leaves)
     return {"fits": True, "form": "box", "size": "%dx%d" % (n, n), "sw_conns": n, "nic_conns": n,
-            "sw_conn": "MMC-16", "nic_conn": "MMC-16", "lanes_per_leg": lpl, "count": boxes * nics,
+            "sw_conn": "MMC-16", "nic_conn": "MMC-16", "lanes_per_leg": lpl, "count": cas * nics,
+            "boxes": enclosures, "per_box": pb,
             "nic_jumpers": ys, "sw_jumpers": outs * nics, "leaf_conn_lanes": lp,
             "conns_per_leaf_port": 1, "group_nodes": T, "nics_per_node": nics, "outs_per_plane": T * lpl // lp}
 
@@ -382,11 +389,12 @@ def _size_option(cfg, cat, cl, nic0, leaf, spine, ss, G: int, S: int, up: str) -
     elif shuffle and shuffle["form"] == "box":
         [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
         plane["notes"].append(
-            "Tray-to-CPO cabling: %d MMC-16 shuffler boxes %s, %d MMC-16 to 2x MPO-8 Y cables and %d straight "
-            "MMC-16 cables (box to leaf). A Y cable joins the same NIC port (rail) on 2 trays; a box takes %d Y "
-            "cables = one rail of %d trays and delivers %d MMC-16 leaf connectors, each one plane of that rail "
-            "(8 x %dG lanes)." % (
-                shuffle["count"], shuffle["size"], shuffle["nic_jumpers"], shuffle["sw_jumpers"],
+            "Tray-to-CPO cabling: %d MMC-16 shuffler boxes holding %d shuffle cassettes %s (%d per box, filled "
+            "per SU), %d MMC-16 to 2x MPO-8 Y cables and %d straight MMC-16 cables (box to leaf). A Y cable joins "
+            "the same NIC port (rail) on 2 trays; a cassette takes %d Y cables = one rail of %d trays and delivers "
+            "%d MMC-16 leaf connectors, each one plane of that rail (8 x %dG lanes)." % (
+                shuffle["boxes"], shuffle["count"], shuffle["size"], shuffle["per_box"], shuffle["nic_jumpers"],
+                shuffle["sw_jumpers"],
                 shuffle["nic_conns"], shuffle["group_nodes"], shuffle["sw_conns"], int(nic.get("lane_gbps", 100))))
     elif shuffle and shuffle["form"] == "trunk":
         [l for l in plane["links"] if l["tier"] == "nic-leaf"][0]["shuffle"] = shuffle
