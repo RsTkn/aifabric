@@ -443,6 +443,28 @@ class GB300Nic(unittest.TestCase):
 
 
 
+class RackBlocks(unittest.TestCase):
+    def test_five_blocks_match_layout(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 140})
+        rb, lo = d["summary"]["rack_blocks"], d["layout"]
+        self.assertEqual([b["block"] for b in rb["blocks"]],
+                         ["Compute", "Rail-pod network", "E/W spine", "N/S spine", "Service aggregation"])
+        self.assertEqual([b["racks"] for b in rb["blocks"]], [140, 40, 16, 4, 4])
+        self.assertEqual(rb["total"], lo["compute_racks"] + lo["network_racks"] + lo["storage_racks"]
+                         + lo["control_racks"])
+        rp = {h["item"]: h["qty"] for h in rb["blocks"][1]["lines"][0]["holds"]}
+        self.assertEqual((rp["E/W leaf \u2014 SSE-T8264S"], rp["N/S leaf \u2014 SSE-T8164"]), (320, 80))
+        svc = {l["type"]: l["racks"] for l in rb["blocks"][4]["lines"]}
+        self.assertEqual(svc, {"Service leaf rack": 1, "Storage node rack": 1, "Control node rack": 1,
+                               "OOB rack (aggregation + core)": 1})
+        from aifabric.export.xlsx import bom_summary_xlsx
+        import io
+        from openpyxl import load_workbook
+        ws = load_workbook(io.BytesIO(bom_summary_xlsx(d))).active
+        vals = [r for r in ws.iter_rows(values_only=True)]
+        self.assertIn(("All blocks", "Total racks", rb["total"]), [v[:3] for v in vals])
+
+
 class CablingChains(unittest.TestCase):
     def test_box_chain_and_wiring(self):
         from aifabric.cabling import cabling_plan
@@ -1260,7 +1282,7 @@ class HeliosReference(unittest.TestCase):
 
     def test_hall_rows_kept_apart(self):
         # back-end spines, front-end spines and the service pod (its leaf racks, storage and control nodes) each
-        # get their own rows; management switches have no racks of their own
+        # get their own rows; OOB aggregation / core switches get OOB racks, other management switches no racks
         lo = self.d["layout"]
         self.assertEqual(lo["unit"], "Rail pod")
         kinds = [r["kind"] for r in lo["rows"] if r["kind"] != "compute"]
@@ -1269,7 +1291,12 @@ class HeliosReference(unittest.TestCase):
         self.assertEqual(lo["svc_leaf_racks"], 1)
         last = max(r["row"] for r in lo["racks"])
         self.assertEqual([r["kind"] for r in sorted(lo["racks"], key=lambda r: r["slot"]) if r["row"] == last],
-                         ["storage", "svc-leaf", "control"])          # service pod leaves between the node racks
+                         ["storage", "svc-leaf", "oob", "control"])   # service pod leaf + OOB racks between the nodes
+        self.assertEqual(lo["oob_racks"], 1)
+        oob = [r for r in lo["racks"] if r["kind"] == "oob"][0]
+        self.assertTrue(all(dv["name"].startswith("OOB-") for dv in oob["devices"]))   # OOB aggregation + core only
+        self.assertFalse([dv for r in lo["racks"] if r["kind"] != "oob" for dv in r["devices"]
+                          if dv["name"].startswith("OOB-")])
         from collections import Counter
         placed = Counter(dv["name"].rsplit("-", 1)[0] for r in lo["racks"] for dv in r["devices"])
         for net in ("inband", "oob"):
@@ -1422,7 +1449,7 @@ class ExportNames(unittest.TestCase):
         wb = load_workbook(io.BytesIO(bom_summary_xlsx(d)))
         self.assertEqual(wb.sheetnames, ["BOM summary"])
         ws = wb["BOM summary"]
-        last = [c.value for c in ws[ws.max_row]]
+        last = [[c.value for c in row] for row in ws.iter_rows() if row[0].value == "All networks"][0]
         br, s = d["summary"]["by_role"], d["summary"]
         self.assertEqual(last[0], "All networks")
         self.assertEqual(last[2], sum(r["switches_total"] for r in br["rows"]))

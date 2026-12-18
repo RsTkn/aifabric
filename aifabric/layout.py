@@ -266,7 +266,7 @@ class Layout:
     def _core_devices(self, nets, be) -> "OrderedDict[str, List[Tuple[str, str, int]]]":
         """Shared devices by rack group: back-end spines, front-end spines, management, storage network."""
         grp: "OrderedDict[str, List[Tuple[str, str, int]]]" = OrderedDict(
-            (k, []) for k in ("be-spine", "fe-spine", "svc-leaf", "mgmt", "storage-net"))
+            (k, []) for k in ("be-spine", "fe-spine", "svc-leaf", "mgmt", "storage-net", "oob"))
         pm = self.pm
         if pm and pm.pl["tiers"] >= 2:
             pl = pm.pl
@@ -291,6 +291,8 @@ class Layout:
                     continue                     # racked with the SU leaves
                 ru = self.cat.switch(s["model"]).ru
                 k_ = "svc-leaf" if net == "frontend" and s["role"].endswith("-leaf") else key
+                if net == "oob":
+                    k_ = "oob"                   # OOB aggregation / core: their own OOB racks in the service pod
                 grp[k_] += [("%s-%s-%02d" % (net.upper()[:3], s["role"], i + 1), s["model"], ru)
                             for i in range(s["qty"])]
         return grp
@@ -328,7 +330,8 @@ class Layout:
                                         for i in range(self.storage_nodes)], st_per),
                     ("control", "CTL", [("CTL-NODE-%03d" % (i + 1), "head / login / control node", ct_ru)
                                         for i in range(self.control_nodes)], ct_per),
-                    ("storage-net", "STO-SW", grp["storage-net"], self.core_max)]
+                    ("storage-net", "STO-SW", grp["storage-net"], self.core_max),
+                    ("oob", "NET-OOB", grp["oob"], 10 ** 6)]       # 1U OOB switches: limited by RU only
         row = self.compute_rows
         self.core_rows = 0
         for kind, tag, label, devs, cap in blocks:
@@ -484,11 +487,12 @@ class Layout:
     # ---------------------------------------------------------------- summary
     def summary(self) -> Dict[str, Any]:
         kinds = Counter(r["kind"] for r in self.rack_list)
-        core = kinds["be-spine"] + kinds["fe-spine"] + kinds["svc-leaf"] + kinds["storage-net"]
+        core = kinds["be-spine"] + kinds["fe-spine"] + kinds["svc-leaf"] + kinds["storage-net"] + kinds["oob"]
         return {"options": {k: v for k, v in self.o.items()}, "rows": self.rows, "unit": self.unit,
                 "compute_racks": kinds["compute"], "patch_racks": kinds["patch"], "leaf_racks": kinds["leaf"],
                 "be_spine_racks": kinds["be-spine"], "fe_spine_racks": kinds["fe-spine"],
                 "svc_leaf_racks": kinds["svc-leaf"], "storage_net_racks": kinds["storage-net"],
+                "oob_racks": kinds["oob"],
                 "storage_racks": kinds["storage"], "control_racks": kinds["control"],
                 "storage_nodes": self.storage_nodes, "control_nodes": self.control_nodes,
                 "core_racks": core, "network_racks": kinds["patch"] + kinds["leaf"] + core,

@@ -1863,6 +1863,8 @@ def run_design(user_cfg: Dict[str, Any], cat: Optional[Catalog] = None) -> Dict[
                                   "phase (spines and core for the full build, spares on the installed quantity); "
                                   "the Growth tab still lists every phase." % view["label"])
     summary["by_role"] = role_breakdown(bom)
+    from .racks import rack_blocks
+    summary["rack_blocks"] = rack_blocks(layout, p.get("node_term", "node"), int(cl.get("nodes_per_rack") or 0))
     return {"ok": True, "generated": datetime.datetime.now().isoformat(timespec="seconds"),
             "config": cfg, "cluster": {k: v for k, v in cl.items() if k != "platform"},
             "platform": p, "summary": summary, "networks": nets, "bom": bom, "growth": growth, "layout": layout,

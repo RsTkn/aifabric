@@ -1217,7 +1217,7 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
     col = {"compute": ("#e5e7eb", "#9ca3af"), "patch": ("#ccfbf1", "#0f766e"), "leaf": ("#ede9fe", "#6d28d9"),
            "core": ("#ffedd5", "#c2410c"), "be-spine": ("#ffedd5", "#c2410c"), "fe-spine": ("#dbeafe", "#1d4ed8"),
            "svc-leaf": ("#dcfce7", "#15803d"), "storage": ("#fef3c7", "#b45309"), "control": ("#fce7f3", "#be185d"),
-           "storage-net": ("#fef9c3", "#a16207")}
+           "storage-net": ("#fef9c3", "#a16207"), "oob": ("#f1f5f9", "#334155")}
     unit = lo.get("unit") or "SU"
     out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
            'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" fill="#fff"/>'
@@ -1245,7 +1245,7 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
         ("compute", "Compute rack"), ("patch", "Shuffle / patch rack"), ("leaf", "%s leaf rack" % unit),
         ("be-spine", "Back-end spine rack"), ("fe-spine", "Front-end spine rack"), ("svc-leaf", "Service pod leaf rack"),
         ("storage", "Storage node rack"), ("control", "Control / head node rack"),
-        ("storage-net", "Storage network rack"), ("core", "Core rack")) if k in present]
+        ("storage-net", "Storage network rack"), ("oob", "OOB rack"), ("core", "Core rack")) if k in present]
     for i, (k, lab) in enumerate(legend):
         if i and i % 4 == 0:
             y += 20

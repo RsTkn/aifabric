@@ -578,8 +578,8 @@ function render(d) {
     const rk = [[lo.compute_racks, "compute"], [lo.patch_racks, "shuffle/patch"], [lo.leaf_racks, unit + " leaf"],
       [lo.be_spine_racks, "back-end spine"], [lo.fe_spine_racks, "front-end spine"], [lo.svc_leaf_racks, "service pod leaf"],
       [lo.storage_racks, `storage node (${lo.storage_nodes} nodes)`], [lo.control_racks, `control / head node (${lo.control_nodes} nodes)`],
-      [lo.storage_net_racks, "storage network"]].filter(([v]) => v).map(([v, t]) => `${v} ${t}`).join(", ");
-    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${rk} racks. Back-end spines, front-end spines and the service pod (its leaf racks, storage and control nodes) each have their own rows; management switches go into free RU of those racks (${lo.core_racks_per_row} racks per row; compute racks ${lo.compute_rack_width_m} m wide, other racks ${lo.options.rack_width_m} m). Storage nodes ${lo.options.storage_node_ru}U, up to ${lo.options.storage_nodes_per_rack} per rack; control nodes ${lo.options.control_node_ru}U, up to ${lo.options.control_nodes_per_rack} per rack (assumed; set them under layout). Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
+      [lo.storage_net_racks, "storage network"], [lo.oob_racks, "OOB (aggregation + core)"]].filter(([v]) => v).map(([v, t]) => `${v} ${t}`).join(", ");
+    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${rk} racks. Back-end spines, front-end spines and the service pod (its leaf racks, OOB racks, storage and control nodes) each have their own rows; OOB aggregation and core switches have their own OOB racks, other management switches go into free RU of those racks (${lo.core_racks_per_row} racks per row; compute racks ${lo.compute_rack_width_m} m wide, other racks ${lo.options.rack_width_m} m). Storage nodes ${lo.options.storage_node_ru}U, up to ${lo.options.storage_nodes_per_rack} per rack; control nodes ${lo.options.control_node_ru}U, up to ${lo.options.control_nodes_per_rack} per rack (assumed; set them under layout). Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
       `<div class="svg" data-zoom="floorplan">${d.svgs.floorplan || ""}</div>` +
       "<h3>Back-end cable lengths</h3>" + table(["Length (m)", ...kinds.map((k) => kindName[k] || k)],
         bins.map((b) => [b + " m", ...kinds.map((k) => lo.cable_lengths[k][b] || 0)]), kinds.map((_, i) => i + 1)) +
@@ -606,8 +606,23 @@ function render(d) {
       `<td class="num">${fmt(br.spares.optics)}</td><td class="num">${fmt(br.spares.cables)}</td></tr>`);
     rows.push(`<tr><td class="net">All networks</td><td class="tot">${fmt(sum("switches"))}</td>` +
       `<td class="tot">${fmt(sum("optics") + br.spares.optics)} incl. spares</td><td class="tot">${fmt(sum("cables") + br.spares.cables)} incl. spares</td></tr>`);
+    const rb = s.rack_blocks;
+    let blocks = "";
+    if (rb && rb.blocks && rb.blocks.length) {
+      const holds = (h) => h.map((x) => `<div class="it"><span>${esc(x.item)}</span><span>${fmt(x.qty)}</span></div>`).join("");
+      const brow = rb.blocks.map((b) => {
+        const ls = b.lines.length ? b.lines : [{ type: "—", racks: 0, holds: [] }];
+        return ls.map((l, i) => `<tr>${i === 0 ? `<td class="net" rowspan="${ls.length + (ls.length > 1 ? 1 : 0)}">${b.n}. ${esc(b.block)}</td>` : ""}` +
+          `<td>${esc(l.type)}</td><td class="num">${fmt(l.racks)}</td><td>${l.holds.length ? holds(l.holds) : "—"}</td></tr>`).join("") +
+          (ls.length > 1 ? `<tr><td class="tot">Block total</td><td class="tot num">${fmt(b.racks)}</td><td></td></tr>` : "");
+      }).join("");
+      blocks = `<h3>Rack blocks</h3><p class="hint">The cluster as sold, in five rack blocks; rack counts come from the hall layout.</p>` +
+        `<div class="byrole"><table><thead><tr><th>Block</th><th>Rack type</th><th>Racks</th><th>Holds</th></tr></thead>` +
+        `<tbody>${brow}<tr class="foot"><td>All blocks</td><td>Total racks</td><td class="tot num">${fmt(rb.total)}</td><td></td></tr></tbody></table></div>`;
+    }
     panes["BOM summary"] = `<p class="hint">Switches by role and model, optics / cables by link, per network${d.view ? " (" + esc(d.view.label) + ")" : ""}. Role counts exclude spares; the Spares row brings optics and cables to the summary totals.</p>` +
-      `<div class="dl"><button type="button" data-pm="bom-summary">Download this tab (.xlsx)</button></div>` +
+      `<div class="dl"><button type="button" data-pm="bom-summary">Download this tab (.xlsx)</button></div>` + blocks +
+      `<h3>Switches, optics and cables</h3>` +
       `<div class="byrole"><table><thead><tr><th>Network</th><th>Switches by role (model)</th><th>Optics by link</th><th>Cables by link</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   }
   panes["Validation"] = table(["Check", "Result", "Detail"], d.checks.map((c) => [c.check, c.ok ? "PASS" : "FAIL", c.detail])) +

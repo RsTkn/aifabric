@@ -149,6 +149,7 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
                 ["Patch (shuffle) racks", lo["patch_racks"]], ["%s leaf racks" % (lo.get("unit") or "SU"), lo["leaf_racks"]],
                 ["Back-end spine racks", lo.get("be_spine_racks", 0)], ["Front-end spine racks", lo.get("fe_spine_racks", 0)],
                 ["Service pod leaf racks", lo.get("svc_leaf_racks", 0)], ["Storage network racks", lo.get("storage_net_racks", 0)],
+                ["OOB racks (aggregation + core)", lo.get("oob_racks", 0)],
                 ["Storage node racks (%d nodes)" % lo.get("storage_nodes", 0), lo.get("storage_racks", 0)],
                 ["Control / head node racks (%d nodes)" % lo.get("control_nodes", 0), lo.get("control_racks", 0)]] +
                [[k, ", ".join("%g" % x for x in v) if isinstance(v, list) else v] for k, v in lo["options"].items()],
@@ -313,6 +314,35 @@ def bom_summary_xlsx(d: Dict[str, Any]) -> bytes:
             if isinstance(c.value, int):
                 c.number_format = "#,##0"
     ws.freeze_panes = ws.cell(row=hr + 1, column=1)
+    rb = d["summary"].get("rack_blocks") or {}
+    if rb.get("blocks"):
+        ws.append([])
+        ws.append(["Rack blocks (the cluster as sold)"])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True, size=13)
+        ws.append(["Block", "Rack type", "Racks", "Holds", "Qty"])
+        for c in ws[ws.max_row]:
+            c.fill, c.font = HDR_FILL, HDR_FONT
+        for b in rb["blocks"]:
+            first = True
+            for ln in b["lines"] or [{"type": "\u2014", "racks": 0, "holds": []}]:
+                holds = ln["holds"] or [{"item": "", "qty": None}]
+                for j, h in enumerate(holds):
+                    ws.append(["%d. %s" % (b["n"], b["block"]) if first else "", ln["type"] if j == 0 else "",
+                               ln["racks"] if j == 0 else None, h["item"], h["qty"]])
+                    if first:
+                        ws.cell(row=ws.max_row, column=1).font = bold
+                    first = False
+            if len(b["lines"]) > 1:
+                ws.append(["", "Block total", b["racks"]])
+                for col in (2, 3):
+                    ws.cell(row=ws.max_row, column=col).font = bold
+        ws.append(["All blocks", "Total racks", rb["total"]])
+        for col in (1, 2, 3):
+            ws.cell(row=ws.max_row, column=col).font = bold
+        for row in ws.iter_rows(min_row=hr + 1, min_col=3, max_col=5):
+            for c in row:
+                if isinstance(c.value, int):
+                    c.number_format = "#,##0"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
