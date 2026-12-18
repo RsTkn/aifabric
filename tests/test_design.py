@@ -443,6 +443,20 @@ class GB300Nic(unittest.TestCase):
 
 
 
+class PartNumbers(unittest.TestCase):
+    def test_user_transceiver_part_numbers(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 140})
+        parts = {c["part"]: c for c in d["bom"]["consolidated"] if c["section"] == "Optics"}
+        for sku in ("TRX-CTPRD82D4C-S1-11", "TRX-1128-DR8C-PL", "TRX-1105-DR4-R", "TRX-1107-DR8-R"):
+            self.assertIn(sku, parts)
+        self.assertEqual(parts["TRX-CTPRD82D4C-S1-11"]["qty"], 140 * 18 * 4)      # one per tray 1.6T cage
+        self.assertGreaterEqual(parts["TRX-1105-DR4-R"]["qty"], 140 * 18 * 2)   # Salina 2 x 400G per tray (+ storage)
+        self.assertEqual(d["networks"]["frontend"]["links"][0]["a"]["cage"], "QSFP112")
+        from aifabric.portmap import BackendPortMap
+        row = next(BackendPortMap(d).nic_rows(su=1))
+        self.assertIn("TRX-CTPRD82D4C-S1-11", row)
+
+
 class RackBlocks(unittest.TestCase):
     def test_five_blocks_match_layout(self):
         d = design(cluster={"platform": "mi450-helios", "racks": 140})
@@ -531,7 +545,9 @@ class Multiplane(unittest.TestCase):
         self.assertEqual((be["planes"], be["nic_groups"], be["port_split"], be["endpoint_speed"]), (4, 2, 2, 200))
         self.assertEqual(be["endpoints_per_plane"], 1024 * 8)          # every GPU in every plane
         self.assertEqual(be["plane"]["tiers"], 2)
-        self.assertEqual(bom_qty(d, "OSFP 800G 2xDR4 SMF (flat-top)"), 8192)   # one optic per 800G cage
+        nic_optics = sum(l["qty"] for l in d["bom"]["lines"] if l["section"] == "Optics"
+                         and l["description"].endswith("[OSFP 800G 2xDR4 SMF (flat-top)]"))
+        self.assertEqual(nic_optics, 8192)                              # one TRX-1107-DR8-R per 800G NIC cage
         self.assertEqual(bom_qty(d, "Fiber shuffle cassette 2x2 (2x MPO-12 NIC side to 2x MPO-12 leaf side, SMF)"),
                          8192)                                              # 2x2 shuffles replace harnesses
         self.assertTrue(d["summary"]["checks_passed"], d["checks"])
@@ -602,7 +618,7 @@ class Multiplane(unittest.TestCase):
         self.assertTrue(any("MMC-16" in p for p in parts), parts)
         self.assertFalse(any(p.startswith("CPO") for p in parts))
         # 1.6T NIC split 2 x 800G: twin 2xDR4 optic (two MPO-12), one per ConnectX-9 port
-        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 16 * 18 * 4)
+        self.assertEqual(bom_qty(d, "TRX-CTPRD82D4C-S1-11"), 16 * 18 * 4)
 
     def test_switch_and_plane_comparisons(self):
         d = design(cluster={"platform": "gb300-nvl72", "racks": 64})
@@ -857,7 +873,7 @@ class Growth(unittest.TestCase):
         parts = {i["part"]: i["qty"] for i in g["su_bom"]}
         self.assertEqual(parts["SSE-T8264S"], 32)                     # one SU = 8 planes x 4 rail leaves
         self.assertEqual({i["part"]: i["qty"] for i in g["core_bom"]}["SSE-T8264S"], 64)
-        self.assertEqual(parts["OSFP 1.6T 2xDR4 SMF (flat-top)"], 252 * 4)   # one dual-MPO optic per GPU cage
+        self.assertEqual(parts["TRX-CTPRD82D4C-S1-11"], 252 * 4)   # one dual-MPO optic per GPU cage
 
 
 class PortMaps(unittest.TestCase):
@@ -941,7 +957,7 @@ class DualPortNics(unittest.TestCase):
         first = rows[:8]
         self.assertEqual([(r[6], r[7], r[1]) for r in first],
                          [("NIC1", 1, p) for p in (1, 2, 3, 4)] + [("NIC1", 2, p) for p in (5, 6, 7, 8)])
-        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 56 * 18 * 4)   # one optic per 1.6T cage
+        self.assertEqual(bom_qty(d, "TRX-CTPRD82D4C-S1-11"), 56 * 18 * 4)   # one optic per 1.6T cage
 
     def test_no_port_splits_more_than_four(self):
         for plat in ("hgx-b300", "gb300-nvl72", "vr-nvl144", "mi450-helios"):
@@ -954,7 +970,7 @@ class HeliosCage(unittest.TestCase):
     def test_helios_matches_vera_rubin_optics(self):
         h = design(cluster={"platform": "mi450-helios", "racks": 56}, backend={"planes": 8})
         v = design(cluster={"platform": "vr-nvl144", "racks": 56}, backend={"planes": 8})
-        part = "OSFP 1.6T 2xDR4 SMF (flat-top)"
+        part = "TRX-CTPRD82D4C-S1-11"
         self.assertEqual(bom_qty(h, part), 56 * 18 * 4)                 # one 1.6T cage per GPU
         self.assertEqual(bom_qty(h, part), bom_qty(v, part))
         self.assertTrue(h["summary"]["checks_passed"], h["checks"])
@@ -1058,7 +1074,7 @@ class Shuffles(unittest.TestCase):
         parts = [c["part"] for c in d["bom"]["consolidated"] if "backend" in c["networks"]]
         self.assertTrue(any(p.startswith("Fiber shuffle cassette 4x4") for p in parts))
         self.assertFalse(any("breakout harness" in p for p in parts if "MPO-16" in p))
-        self.assertEqual(bom_qty(d, "OSFP 1.6T 2xDR4 SMF (flat-top)"), 112 * 18 * 4)   # NIC: dual MPO-12
+        self.assertEqual(bom_qty(d, "TRX-CTPRD82D4C-S1-11"), 112 * 18 * 4)   # NIC: dual MPO-12
 
     def test_shuffle_wiring_verified(self):
         from aifabric.portmap import BackendPortMap

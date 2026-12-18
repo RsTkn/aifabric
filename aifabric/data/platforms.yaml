@@ -198,8 +198,8 @@ platforms:
     default_backend: {leaf: SSE-T8264S, spine: SSE-T8264S}
     auto_planes: [{up_to_racks: 96, planes: 2}, {above_racks: 224, planes: 8}]
     auto_max_spines: 64
-    # Salina DPU per tray: 2 x 400G (OSFP112) north/south, dual-homed — port 1 -> leaf A, port 2 -> leaf B of a leaf pair
-    frontend_nic: {count: 2, speed: 400, cage: OSFP, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (OSFP112)"}
+    # Salina DPU per tray: 2 x 400G (QSFP112, RHS DR4 optic TRX-1105-DR4-R) north/south, dual-homed — port 1 -> leaf A, port 2 -> leaf B of a leaf pair
+    frontend_nic: {count: 2, speed: 400, cage: QSFP112, lane_gbps: 100, model: "AMD Pensando Salina DPU 2x400G (QSFP112)"}
     oob_ports_per_node: 1
     oob_ports_per_rack: 0           # rack-integrated OOB switch serves the 18 tray BMCs (18 x 1G)
     inband_nic: {count: 1, speed: 10, model: "Tray in-band management 10G"}

@@ -21,7 +21,7 @@ import csv
 import io
 from typing import Any, Dict, Iterator, List, Optional
 
-from .optics import end_plan, jumper_name, shuffle_end_part, MEDIA_FIBER
+from .optics import end_plan, jumper_name, shuffle_end_part, part_no, MEDIA_FIBER
 
 NIC_COLS = ["cable_id", "plane", "su", "rack", "node", "gpu", "nic", "nic_port", "nic_leg", "rail", "speed_g",
             "leaf", "leaf_port", "nic_optic", "nic_harness", "leaf_optic", "leaf_harness", "cable",
@@ -46,8 +46,8 @@ def _parts(lg: Dict[str, Any], style: str) -> Dict[str, str]:
         else "%s %s" % (lg["media"].upper(), "breakout" if max(a["split"], b["split"]) > 1 else "cable")
     if fpl == 2:
         cable = "2 x " + cable
-    return {"a_optic": pa["part"] or "", "a_harness": pa["harness"] or "",
-            "b_optic": pb["part"] or "", "b_harness": pb["harness"] or "", "cable": cable}
+    return {"a_optic": part_no(pa["part"] or ""), "a_harness": pa["harness"] or "",
+            "b_optic": part_no(pb["part"] or ""), "b_harness": pb["harness"] or "", "cable": cable}
 
 
 def nic_slot(i: int, nic: Dict[str, Any], gpn: int, G: int) -> Dict[str, int]:
@@ -108,8 +108,8 @@ class BackendPortMap:
         self.sh = self.nl.get("shuffle")
         if self.sh:
             fb = MEDIA_FIBER.get(self.nl["media"], "SMF")
-            self.nl_parts = {"a_optic": shuffle_end_part(self.nl["a"], self.nl["media"]), "a_harness": "",
-                             "b_optic": shuffle_end_part(self.nl["b"], self.nl["media"]), "b_harness": "",
+            self.nl_parts = {"a_optic": part_no(shuffle_end_part(self.nl["a"], self.nl["media"])), "a_harness": "",
+                             "b_optic": part_no(shuffle_end_part(self.nl["b"], self.nl["media"])), "b_harness": "",
                              "cable": ("MMC-16 to 2x MPO-8 %s Y cable -> shuffler box %s -> MMC-16 straight cable" % (
                                            fb, self.sh["size"]) if self.sh.get("form") == "box" else
                                        "MMC-16 to 2x MPO-8 %s Y cable (2 trays -> leaf port)" % fb

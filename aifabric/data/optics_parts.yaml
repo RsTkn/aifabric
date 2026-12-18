@@ -1,0 +1,24 @@
+# Transceiver part numbers used in the BOM, keyed by the tool's generic optic class (the name the optics rules
+# build, e.g. "OSFP 800G 2xDR4 SMF (finned-top)"). A class listed here is shown in the BOM, port maps and
+# Cabling tab by its part number; the generic class stays in the description. Classes not listed keep their
+# generic name. Part numbers and descriptions from the user's own transceiver list (2026-12-18).
+parts:
+  # E/W: Helios compute tray 1.6T OSFP cage (NIC side)
+  "OSFP 1.6T 2xDR4 SMF (flat-top)":
+    sku: TRX-CTPRD82D4C-S1-11
+    desc: "COLOR-CHIP, 1600G OSFP RHS 2xDR4 (Helios OSFP) — E/W"
+  # E/W: SSE-T8264 (non-CPO) leaf to Helios tray, and leaf to spine
+  "OSFP1600 1.6T 2xDR4 SMF (finned-top)":
+    sku: TRX-1128-DR8C-PL
+    desc: "1600G DR8 IHS OSFP 2xMPO-12, SMF, 500m — E/W"
+  # N/S: Salina DPU 400G (and other 400G QSFP112 NICs, e.g. storage nodes)
+  "QSFP112 400G DR4 SMF":
+    sku: TRX-1105-DR4-R
+    desc: "400G QSFP112 RHS DR4 MPO-12, SMF, to 100m — N/S"
+  # N/S: SSE-T8164 (non-CPO) leaf / spine ports, and 800G OSFP NICs
+  "OSFP 800G 2xDR4 SMF (finned-top)":
+    sku: TRX-1107-DR8-R
+    desc: "OSFP 800G 2-port MPO-12, SMF, to 100m"
+  "OSFP 800G 2xDR4 SMF (flat-top)":
+    sku: TRX-1107-DR8-R
+    desc: "OSFP 800G 2-port MPO-12, SMF, to 100m"

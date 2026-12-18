@@ -16,9 +16,41 @@ Connector rules per link end (pluggable module, or CPO faceplate):
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Tuple
 
 MEDIA_FIBER = {"dr": "SMF", "sr": "OM4", "fr": "SMF", "lr": "SMF"}
+
+_PARTS = None
+
+
+def _parts() -> Dict[str, Dict[str, str]]:
+    """Generic optic class -> {sku, desc} from data/optics_parts.yaml (the user's transceiver part numbers)."""
+    global _PARTS
+    if _PARTS is None:
+        import yaml
+        p = os.path.join(os.path.dirname(__file__), "data", "optics_parts.yaml")
+        try:
+            with open(p) as fh:
+                _PARTS = (yaml.safe_load(fh) or {}).get("parts") or {}
+        except OSError:
+            _PARTS = {}
+    return _PARTS
+
+
+def part_no(generic: str) -> str:
+    """The BOM part for a generic optic class: its part number when listed, else the class itself."""
+    e = _parts().get(generic) if generic else None
+    return e["sku"] if e else generic
+
+
+def _with_part_numbers(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    for it in items:
+        e = _parts().get(it.get("part")) if it.get("section") == "Optics" else None
+        if e:
+            it["description"] = "%s [%s]" % (e.get("desc") or "", it["part"])
+            it["part"] = e["sku"]
+    return items
 
 
 def fmt_speed(g: int) -> str:
@@ -193,7 +225,12 @@ def items_for_shuffle(lg: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[st
 
 
 def items_for_link_group(lg: Dict[str, Any], style: str = "2xdr4") -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Return (line items, warnings) for every plane of the link group."""
+    """Return (line items, warnings) for every plane of the link group; listed optics carry their part number."""
+    items, warns = _items_for_link_group(lg, style)
+    return _with_part_numbers(items), warns
+
+
+def _items_for_link_group(lg: Dict[str, Any], style: str = "2xdr4") -> Tuple[List[Dict[str, Any]], List[str]]:
     if lg.get("shuffle"):
         return items_for_shuffle(lg)
     if lg.get("fabric_shuffle"):
