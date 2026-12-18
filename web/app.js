@@ -579,14 +579,19 @@ function render(d) {
       [lo.be_spine_racks, "back-end spine"], [lo.fe_spine_racks, "front-end spine"], [lo.svc_leaf_racks, "service pod leaf"],
       [lo.storage_racks, `storage node (${lo.storage_nodes} nodes)`], [lo.control_racks, `control / head node (${lo.control_nodes} nodes)`],
       [lo.storage_net_racks, "storage network"], [lo.oob_racks, "OOB (aggregation + core)"]].filter(([v]) => v).map(([v, t]) => `${v} ${t}`).join(", ");
-    panes["Layout"] = `<p class="hint">Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: ${rk} racks. Back-end spines, front-end spines and the service pod (its leaf racks, OOB racks, storage and control nodes) each have their own rows; OOB aggregation and core switches have their own OOB racks, other management switches go into free RU of those racks (${lo.core_racks_per_row} racks per row; compute racks ${lo.compute_rack_width_m} m wide, other racks ${lo.options.rack_width_m} m). Storage nodes ${lo.options.storage_node_ru}U, up to ${lo.options.storage_nodes_per_rack} per rack; control nodes ${lo.options.control_node_ru}U, up to ${lo.options.control_nodes_per_rack} per rack (assumed; set them under layout). Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
+    const halls = (lo.hall_list || []).length > 1
+      ? `${lo.halls} data halls (the network design is the same; whole ${unit}s per hall, spine racks shared out across the halls, service pod in hall 1, cables between halls at the longest standard length): ` +
+        lo.hall_list.map((h) => `hall ${h.hall} ${unit} ${h.sus[0]}–${h.sus[h.sus.length - 1]}, ${h.compute_racks} compute + ${h.network_racks} network${h.node_racks ? " + " + h.node_racks + " node" : ""} racks, about ${h.size_m[0]} m x ${h.size_m[1]} m`).join("; ") + ". All halls together: "
+      : `Hall about ${lo.hall_m[0]} m x ${lo.hall_m[1]} m: `;
+    panes["Layout"] = `<p class="hint">${halls}${rk} racks. Back-end spines, front-end spines and the service pod (its leaf racks, OOB racks, storage and control nodes) each have their own rows; OOB aggregation and core switches have their own OOB racks, other management switches go into free RU of those racks (${lo.core_racks_per_row} racks per row; compute racks ${lo.compute_rack_width_m} m wide, other racks ${lo.options.rack_width_m} m). Storage nodes ${lo.options.storage_node_ru}U, up to ${lo.options.storage_nodes_per_rack} per rack; control nodes ${lo.options.control_node_ru}U, up to ${lo.options.control_nodes_per_rack} per rack (assumed; set them under layout). Lengths = tray route + ${lo.options.vertical_m} m rise/drop + ${lo.options.slack_m} m slack, rounded up to standard lengths.</p>` +
       `<div class="svg" data-zoom="floorplan">${d.svgs.floorplan || ""}</div>` +
       "<h3>Back-end cable lengths</h3>" + table(["Length (m)", ...kinds.map((k) => kindName[k] || k)],
         bins.map((b) => [b + " m", ...kinds.map((k) => lo.cable_lengths[k][b] || 0)]), kinds.map((_, i) => i + 1)) +
-      "<h3>Rows</h3>" + table(["Row", "Kind", unit, "Compute racks", "Network racks", "Node racks"],
-        lo.rows.map((r) => [r.row, r.label || r.kind, r.su || "", r.compute_racks, r.network_racks, r.node_racks || 0]), [3, 4, 5]) +
-      "<h3>Rack elevations (network, storage and control)</h3>" + table(["Rack", "Kind", "Row", "U", "Device", "Model"],
-        lo.racks.flatMap((rk) => rk.devices.map((dv) => [rk.rack, rk.kind, rk.row, dv.u, dv.name, dv.model])).slice(0, 400));
+      "<h3>Rows</h3>" + table(["Hall", "Row", "Kind", unit, "Compute racks", "Network racks", "Node racks"],
+        [...lo.rows].sort((a, b) => (a.hall || 1) - (b.hall || 1) || (a.hall_row || a.row) - (b.hall_row || b.row))
+          .map((r) => [r.hall || 1, r.hall_row || r.row, r.label || r.kind, r.su || "", r.compute_racks, r.network_racks, r.node_racks || 0]), [4, 5, 6]) +
+      "<h3>Rack elevations (network, storage and control)</h3>" + table(["Rack", "Kind", "Hall", "Row", "U", "Device", "Model"],
+        lo.racks.flatMap((rk) => rk.devices.map((dv) => [rk.rack, rk.kind, rk.hall || 1, rk.hall_row || rk.row, dv.u, dv.name, dv.model])).slice(0, 400));
   }
   panes["Cabling"] = cablingPane(d.cabling || []) + "<h3>All links</h3>" +
     table(["Network", "Tier", "A end role", "A end", "B end role", "B end", "Speed", "Media", "Links"],

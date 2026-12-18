@@ -457,6 +457,30 @@ class PartNumbers(unittest.TestCase):
         self.assertIn("TRX-CTPRD82D4C-S1-11", row)
 
 
+class DataHalls(unittest.TestCase):
+    def test_halls_keep_the_network_and_split_the_layout(self):
+        one = design(cluster={"platform": "mi450-helios", "racks": 336})
+        three = design(cluster={"platform": "mi450-helios", "racks": 336}, layout={"halls": 3})
+        sw = lambda d: sorted((s["role"], s["model"], s["qty"]) for n in d["networks"].values()
+                              for s in n.get("switches", []))
+        self.assertEqual(sw(one), sw(three))                              # logical design unchanged
+        lo = three["layout"]
+        self.assertEqual(lo["halls"], 3)
+        self.assertEqual([h["sus"] for h in lo["hall_list"]],
+                         [list(range(1, 9)), list(range(9, 17)), list(range(17, 25))])   # whole rail pods per hall
+        self.assertEqual(lo["network_racks"], one["layout"]["network_racks"])
+        from collections import Counter
+        be = Counter(r["hall"] for r in lo["racks"] if r["kind"] == "be-spine")
+        self.assertEqual(sorted(be.values()), [10, 11, 11])               # E/W spine racks shared out
+        svc = {r["hall"] for r in lo["racks"] if r["kind"] in ("svc-leaf", "storage", "control", "oob")}
+        self.assertEqual(svc, {1})                                        # service pod in hall 1
+        ls = lo["cable_lengths"]["leaf-spine"]
+        self.assertGreater(ls.get("200", 0), 0)                           # cross-hall links: longest length
+        self.assertEqual(sum(ls.values()), sum(one["layout"]["cable_lengths"]["leaf-spine"].values()))
+        self.assertEqual(one["layout"]["halls"], 1)
+        self.assertNotIn("200", one["layout"]["cable_lengths"]["leaf-spine"])
+
+
 class RackBlocks(unittest.TestCase):
     def test_five_blocks_match_layout(self):
         d = design(cluster={"platform": "mi450-helios", "racks": 140})

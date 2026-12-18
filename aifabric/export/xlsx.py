@@ -142,10 +142,17 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
 
     lo = d.get("layout")
     if lo and "options" in lo:
-        _sheet(wb, "Layout", ["Row", "Kind", lo.get("unit") or "SU", "Compute racks", "Network racks", "Node racks"],
-               [[r["row"], r.get("label") or r["kind"], r["su"] or "", r["compute_racks"], r["network_racks"],
-                 r.get("node_racks", 0)] for r in lo["rows"]] +
-               [[], ["Hall (m)", "%g x %g" % tuple(lo["hall_m"])], ["Compute racks", lo["compute_racks"]],
+        hl = lo.get("hall_list") or []
+        _sheet(wb, "Layout", ["Hall", "Row", "Kind", lo.get("unit") or "SU", "Compute racks", "Network racks",
+                              "Node racks"],
+               [[r.get("hall", 1), r.get("hall_row", r["row"]), r.get("label") or r["kind"], r["su"] or "",
+                 r["compute_racks"], r["network_racks"], r.get("node_racks", 0)]
+                for r in sorted(lo["rows"], key=lambda r: (r.get("hall", 1), r.get("hall_row", r["row"])))] +
+               [[]] + [["Hall %d (m)" % h["hall"], "%g x %g" % tuple(h["size_m"]),
+                        "%s %s-%s" % (lo.get("unit") or "SU", h["sus"][0], h["sus"][-1]) if h["sus"] else "",
+                        "", h["compute_racks"], h["network_racks"], h["node_racks"]] for h in hl] +
+               [["Hall (m)" if len(hl) <= 1 else "Largest hall (m)", "%g x %g" % tuple(lo["hall_m"])],
+                ["Data halls", lo.get("halls", 1)], ["Compute racks", lo["compute_racks"]],
                 ["Patch (shuffle) racks", lo["patch_racks"]], ["%s leaf racks" % (lo.get("unit") or "SU"), lo["leaf_racks"]],
                 ["Back-end spine racks", lo.get("be_spine_racks", 0)], ["Front-end spine racks", lo.get("fe_spine_racks", 0)],
                 ["Service pod leaf racks", lo.get("svc_leaf_racks", 0)], ["Storage network racks", lo.get("storage_net_racks", 0)],
@@ -153,14 +160,15 @@ def to_xlsx(d: Dict[str, Any]) -> bytes:
                 ["Storage node racks (%d nodes)" % lo.get("storage_nodes", 0), lo.get("storage_racks", 0)],
                 ["Control / head node racks (%d nodes)" % lo.get("control_nodes", 0), lo.get("control_racks", 0)]] +
                [[k, ", ".join("%g" % x for x in v) if isinstance(v, list) else v] for k, v in lo["options"].items()],
-               [36, 24, 8, 14, 14, 12])
+               [16, 36, 24, 8, 14, 14, 12])
         rows = []
         for rk in lo["racks"]:
             for dv in rk["devices"]:
-                rows.append([rk["rack"], rk["kind"], rk["row"], rk["slot"], rk["su"] or "", dv["u"], dv["ru"],
-                             dv["name"], dv["model"]])
-        _sheet(wb, "Rack elevations", ["Rack", "Kind", "Row", "Slot", lo.get("unit") or "SU", "U (bottom)", "RU", "Device", "Model"],
-               rows, [16, 8, 6, 6, 6, 10, 5, 22, 16])
+                rows.append([rk["rack"], rk["kind"], rk.get("hall", 1), rk.get("hall_row", rk["row"]), rk["slot"],
+                             rk["su"] or "", dv["u"], dv["ru"], dv["name"], dv["model"]])
+        _sheet(wb, "Rack elevations", ["Rack", "Kind", "Hall", "Row", "Slot", lo.get("unit") or "SU", "U (bottom)", "RU",
+                                       "Device", "Model"],
+               rows, [16, 8, 6, 6, 6, 6, 10, 5, 22, 16])
         bins = sorted({float(b) for v in lo["cable_lengths"].values() for b in v})
         kinds = list(lo["cable_lengths"])
         _sheet(wb, "Cable lengths", ["Length (m)"] + kinds,
