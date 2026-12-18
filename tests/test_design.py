@@ -472,13 +472,24 @@ class DataHalls(unittest.TestCase):
         from collections import Counter
         be = Counter(r["hall"] for r in lo["racks"] if r["kind"] == "be-spine")
         self.assertEqual(sorted(be.values()), [10, 11, 11])               # E/W spine racks shared out
-        svc = {r["hall"] for r in lo["racks"] if r["kind"] in ("svc-leaf", "storage", "control", "oob")}
-        self.assertEqual(svc, {1})                                        # service pod in hall 1
+        svc = Counter(r["hall"] for r in lo["racks"] if r["kind"] in ("svc-leaf", "storage", "control", "oob"))
+        self.assertEqual(sorted(svc.values()), [1, 1, 2])                 # service pod racks shared out too
+        tot = Counter(r["hall"] for r in lo["racks"]) + Counter(r["hall"] for r in lo["compute_rack_positions"])
+        self.assertLessEqual(max(tot.values()) - min(tot.values()), 2)     # halls balanced
+
         ls = lo["cable_lengths"]["leaf-spine"]
         self.assertGreater(ls.get("200", 0), 0)                           # cross-hall links: longest length
         self.assertEqual(sum(ls.values()), sum(one["layout"]["cable_lengths"]["leaf-spine"].values()))
         self.assertEqual(one["layout"]["halls"], 1)
         self.assertNotIn("200", one["layout"]["cable_lengths"]["leaf-spine"])
+
+    def test_network_racks_in_every_row(self):
+        d = design(cluster={"platform": "mi450-helios", "racks": 336}, layout={"max_compute_racks_per_row": 7})
+        rows = [r for r in d["layout"]["rows"] if r["kind"] == "compute"]
+        self.assertEqual(len(rows), 48)                                   # 14-rack rail pod -> 2 rows of 7
+        self.assertTrue(all(r["compute_racks"] == 7 and r["network_racks"] == 2 for r in rows))
+        old = design(cluster={"platform": "mi450-helios", "racks": 336}, layout={"max_racks_per_row": 7})
+        self.assertEqual(len([r for r in old["layout"]["rows"] if r["kind"] == "compute"]), 48)   # older input
 
 
 class RackBlocks(unittest.TestCase):

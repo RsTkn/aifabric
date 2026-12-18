@@ -1205,58 +1205,68 @@ def inband_svg(d: Dict[str, Any]) -> str:
 
 
 def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
+    """Top view of the hall(s): one column per data hall, side by side, rows top to bottom in each hall."""
     lo = d["layout"]
-    cell, gap_y, left = 14, 10, 210
+    cell, gap_y, label_w, hall_gap = 14, 10, 190, 40
     racks = [dict(r, kind="compute") for r in lo["compute_rack_positions"]] + lo["racks"]
     hall_of = {r["row"]: r.get("hall", 1) for r in racks}
     local = {r["row"]: r.get("hall_row", r["row"]) for r in racks}
-    rows = sorted(hall_of, key=lambda rw: (hall_of[rw], local[rw]))       # hall by hall, rows in hall order
-    multi = len(set(hall_of.values())) > 1
-    shown = rows[:max_rows]
-    n_heads = len({hall_of[rw] for rw in shown}) if multi else 0
+    halls = sorted(set(hall_of.values()))
+    multi = len(halls) > 1
     ppm = cell / float(lo["options"]["rack_width_m"])          # pixels per metre: a network rack = one cell
-    max_x = max(r.get("x_m", (r["slot"] - 1) * 0.6) + r.get("w_m", 0.6) for r in racks)
-    w = max(int(left + max_x * ppm + 40), 760)
-    h = 70 + len(shown) * (cell + gap_y) + n_heads * 30 + 100
-    col = {"compute": ("#e5e7eb", "#9ca3af"), "patch": ("#ccfbf1", "#0f766e"), "leaf": ("#ede9fe", "#6d28d9"),
-           "core": ("#ffedd5", "#c2410c"), "be-spine": ("#ffedd5", "#c2410c"), "fe-spine": ("#dbeafe", "#1d4ed8"),
-           "svc-leaf": ("#dcfce7", "#15803d"), "storage": ("#fef3c7", "#b45309"), "control": ("#fce7f3", "#be185d"),
-           "storage-net": ("#fef9c3", "#a16207"), "oob": ("#f1f5f9", "#334155")}
-    unit = lo.get("unit") or "SU"
-    out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
-           'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" fill="#fff"/>'
-           % (w, h, w, h),
-           '<text x="20" y="30" font-size="18" font-weight="700" fill="%s">Data hall layout (top view)</text>' % INK]
-    by_row = {}
+    by_row: Dict[int, List[Dict[str, Any]]] = {}
     for r in racks:
         by_row.setdefault(r["row"], []).append(r)
     info = {r["row"]: r for r in lo["rows"]}
     hinfo = {h["hall"]: h for h in lo.get("hall_list") or []}
-    y = 55 - (cell + gap_y)
-    cur = None
-    for i, rw in enumerate(shown):
-        y += cell + gap_y
-        if multi and hall_of[rw] != cur:                       # hall heading
-            cur = hall_of[rw]
-            hi = hinfo.get(cur, {})
+    unit = lo.get("unit") or "SU"
+    cols, x, total_rows, cut = [], 20, 0, False
+    for h in halls:
+        rows = sorted((rw for rw in hall_of if hall_of[rw] == h), key=lambda rw: local[rw])
+        total_rows += len(rows)
+        if len(rows) > max_rows:
+            rows, cut = rows[:max_rows], True
+        hx = max((r.get("x_m", 0) + r.get("w_m", 0.6)) for rw in rows for r in by_row[rw]) if rows else 0
+        width = label_w + hx * ppm
+        cols.append((h, rows, x, width))
+        x += width + hall_gap
+    top = 55 + (30 if multi else 0)
+    n_max = max(len(c[1]) for c in cols) if cols else 0
+    w = max(int(x - hall_gap + 20), 760)
+    h_px = top + n_max * (cell + gap_y) + 100
+    col = {"compute": ("#e5e7eb", "#9ca3af"), "patch": ("#ccfbf1", "#0f766e"), "leaf": ("#ede9fe", "#6d28d9"),
+           "core": ("#ffedd5", "#c2410c"), "be-spine": ("#ffedd5", "#c2410c"), "fe-spine": ("#dbeafe", "#1d4ed8"),
+           "svc-leaf": ("#dcfce7", "#15803d"), "storage": ("#fef3c7", "#b45309"), "control": ("#fce7f3", "#be185d"),
+           "storage-net": ("#fef9c3", "#a16207"), "oob": ("#f1f5f9", "#334155")}
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
+           'font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif"><rect width="100%%" height="100%%" fill="#fff"/>'
+           % (w, h_px, w, h_px),
+           '<text x="20" y="30" font-size="18" font-weight="700" fill="%s">Data hall layout (top view)</text>' % INK]
+    for hall, rows, cx, cwid in cols:
+        if multi:                                              # hall heading and frame
+            hi = hinfo.get(hall, {})
             sus = hi.get("sus") or []
-            out.append('<rect x="12" y="%d" width="%d" height="22" rx="3" fill="#f1f5f9" stroke="#cbd5e1"/>' % (
-                y, w - 24))
-            out.append('<text x="20" y="%d" font-size="12" font-weight="700" fill="%s">%s</text>' % (
-                y + 15, INK, escape("Data hall %d%s%s" % (
-                    cur, (" · %s %s–%s" % (unit, sus[0], sus[-1])) if sus else "",
-                    (" · about %g m x %g m" % tuple(hi["size_m"])) if hi.get("size_m") else ""))))
-            y += 30
-        meta = info.get(rw, {})
-        label = "Row %d%s" % (local[rw], (" · %s %s" % (unit, meta["su"])) if meta.get("su") else
-                              (" · %s" % meta["label"]) if meta.get("label") else
-                              (" · core" if meta.get("kind") == "core" else ""))
-        out.append('<text x="20" y="%d" font-size="11" fill="%s">%s</text>' % (y + 11, MUTED, escape(label)))
-        for r in by_row.get(rw, []):
-            fill, stroke = col[r["kind"]]
-            out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="2" fill="%s" stroke="%s" stroke-width="1"/>'
-                       % (left + r["x_m"] * ppm, y, r["w_m"] * ppm - 2, cell, fill, stroke))
-    y += cell + gap_y + 12
+            out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="4" fill="none" stroke="#cbd5e1" '
+                       'stroke-dasharray="4 3"/>' % (cx - 8, top - 34, cwid + 16, len(rows) * (cell + gap_y) + 38))
+            out.append('<rect x="%d" y="%d" width="%d" height="24" rx="3" fill="#f1f5f9" stroke="#cbd5e1"/>' % (
+                cx - 8, top - 34, cwid + 16))
+            out.append('<text x="%d" y="%d" font-size="12" font-weight="700" fill="%s">%s</text>' % (
+                cx, top - 17, INK, escape("Data hall %d%s%s" % (
+                    hall, (" · %s %s–%s" % (unit, sus[0], sus[-1])) if sus else "",
+                    (" · %g m x %g m" % tuple(hi["size_m"])) if hi.get("size_m") else ""))))
+        for i, rw in enumerate(rows):
+            y = top + i * (cell + gap_y)
+            meta = info.get(rw, {})
+            label = "Row %d%s" % (local[rw], (" · %s %s" % (unit, meta["su"])) if meta.get("su") else
+                                  (" · %s" % meta["label"]) if meta.get("label") else
+                                  (" · core" if meta.get("kind") == "core" else ""))
+            out.append('<text x="%d" y="%d" font-size="11" fill="%s">%s</text>' % (cx, y + 11, MUTED, escape(label)))
+            for r in by_row.get(rw, []):
+                fill, stroke = col[r["kind"]]
+                out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="2" fill="%s" stroke="%s" '
+                           'stroke-width="1"/>' % (cx + label_w + r["x_m"] * ppm, y, r["w_m"] * ppm - 2, cell,
+                                                   fill, stroke))
+    y = top + n_max * (cell + gap_y) + 12
     lx = 20
     present = {r["kind"] for r in racks}
     legend = [(k, lab) for k, lab in (
@@ -1272,9 +1282,10 @@ def floorplan_svg(d: Dict[str, Any], max_rows: int = 40) -> str:
         out.append('<rect x="%d" y="%d" width="12" height="12" rx="2" fill="%s" stroke="%s"/>' % (lx, y, fill, stroke))
         out.append('<text x="%d" y="%d" font-size="11" fill="%s">%s</text>' % (lx + 18, y + 10, INK, lab))
         lx += 190
-    more = " — first %d of %d rows shown" % (max_rows, len(rows)) if len(rows) > max_rows else ""
-    size = ("%d data halls, largest about %g m x %g m; cables between halls at the longest standard length" % (
-        len(hinfo), lo["hall_m"][0], lo["hall_m"][1]) if multi else "Hall about %g m x %g m" % tuple(lo["hall_m"]))
+    more = " — first %d rows of each hall shown" % max_rows if cut else ""
+    size = ("%d data halls side by side, largest about %g m x %g m; cables between halls at the longest standard "
+            "length" % (len(halls), lo["hall_m"][0], lo["hall_m"][1]) if multi
+            else "Hall about %g m x %g m" % tuple(lo["hall_m"]))
     out.append('<text x="20" y="%d" font-size="11" fill="%s">%s%s</text>' % (y + 34, MUTED, size, more))
     out.append("</svg>")
     return "".join(out)
