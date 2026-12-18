@@ -271,7 +271,7 @@ def bom_summary_xlsx(d: Dict[str, Any]) -> bytes:
     ws.append([d["config"]["project"]["name"] + " \u2014 BOM summary"])
     ws["A1"].font = Font(bold=True, size=15)
     ws.append(["Generated", d["generated"]])
-    note = "Role counts exclude spares; the Spares row brings optics and cables to the summary totals."
+    note = "Role counts exclude spares; spares are listed in the Spares row."
     if d.get("view"):
         from .svg import view_note
         note = view_note(d) + ". " + note
@@ -302,11 +302,6 @@ def bom_summary_xlsx(d: Dict[str, Any]) -> bytes:
     sp = br["spares"]
     ws.append(["Spares", "Spares (not in the switch total)", sp["switches"], "Spares", sp["optics"],
                "Spares", sp["cables"]])
-    tot = {k: sum(r[k + "_total"] for r in br["rows"]) for k in keys}
-    ws.append(["All networks", "Total", tot["switches"], "Total incl. spares", tot["optics"] + sp["optics"],
-               "Total incl. spares", tot["cables"] + sp["cables"]])
-    for col in range(1, 8):
-        ws.cell(row=ws.max_row, column=col).font = bold
     for col, w in zip("ABCDEFG", (22, 40, 10, 30, 10, 30, 10)):
         ws.column_dimensions[col].width = w
     for row in ws.iter_rows(min_row=hr + 1, min_col=3, max_col=7):
@@ -332,10 +327,6 @@ def bom_summary_xlsx(d: Dict[str, Any]) -> bytes:
                     if first:
                         ws.cell(row=ws.max_row, column=1).font = bold
                     first = False
-            if len(b["lines"]) > 1:
-                ws.append(["", "Block total", b["racks"]])
-                for col in (2, 3):
-                    ws.cell(row=ws.max_row, column=col).font = bold
         ws.append(["All blocks", "Total racks", rb["total"]])
         for col in (1, 2, 3):
             ws.cell(row=ws.max_row, column=col).font = bold

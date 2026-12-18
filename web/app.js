@@ -601,26 +601,22 @@ function render(d) {
       (items.length > 1 ? `<div class="it tot"><span>Total</span><span>${fmt(total)}</span></div>` : "");
     const rows = br.rows.map((r) => `<tr><td class="net">${esc(r.label)}</td>` +
       ["switches", "optics", "cables"].map((k) => `<td>${r[k].length ? cell(r[k], r[k + "_total"]) : "—"}</td>`).join("") + "</tr>");
-    const sum = (k) => br.rows.reduce((a, r) => a + r[k + "_total"], 0);
     rows.push(`<tr class="foot"><td>Spares</td><td class="num">${fmt(br.spares.switches)} (not in the Switches total)</td>` +
       `<td class="num">${fmt(br.spares.optics)}</td><td class="num">${fmt(br.spares.cables)}</td></tr>`);
-    rows.push(`<tr><td class="net">All networks</td><td class="tot">${fmt(sum("switches"))}</td>` +
-      `<td class="tot">${fmt(sum("optics") + br.spares.optics)} incl. spares</td><td class="tot">${fmt(sum("cables") + br.spares.cables)} incl. spares</td></tr>`);
     const rb = s.rack_blocks;
     let blocks = "";
     if (rb && rb.blocks && rb.blocks.length) {
       const holds = (h) => h.map((x) => `<div class="it"><span>${esc(x.item)}</span><span>${fmt(x.qty)}</span></div>`).join("");
       const brow = rb.blocks.map((b) => {
         const ls = b.lines.length ? b.lines : [{ type: "—", racks: 0, holds: [] }];
-        return ls.map((l, i) => `<tr>${i === 0 ? `<td class="net" rowspan="${ls.length + (ls.length > 1 ? 1 : 0)}">${b.n}. ${esc(b.block)}</td>` : ""}` +
-          `<td>${esc(l.type)}</td><td class="num">${fmt(l.racks)}</td><td>${l.holds.length ? holds(l.holds) : "—"}</td></tr>`).join("") +
-          (ls.length > 1 ? `<tr><td class="tot">Block total</td><td class="tot num">${fmt(b.racks)}</td><td></td></tr>` : "");
+        return ls.map((l, i) => `<tr>${i === 0 ? `<td class="net" rowspan="${ls.length}">${b.n}. ${esc(b.block)}</td>` : ""}` +
+          `<td>${esc(l.type)}</td><td class="num">${fmt(l.racks)}</td><td>${l.holds.length ? holds(l.holds) : "—"}</td></tr>`).join("");
       }).join("");
       blocks = `<h3>Rack blocks</h3><p class="hint">The cluster as sold, in five rack blocks; rack counts come from the hall layout.</p>` +
         `<div class="byrole"><table><thead><tr><th>Block</th><th>Rack type</th><th>Racks</th><th>Holds</th></tr></thead>` +
         `<tbody>${brow}<tr class="foot"><td>All blocks</td><td>Total racks</td><td class="tot num">${fmt(rb.total)}</td><td></td></tr></tbody></table></div>`;
     }
-    panes["BOM summary"] = `<p class="hint">Switches by role and model, optics / cables by link, per network${d.view ? " (" + esc(d.view.label) + ")" : ""}. Role counts exclude spares; the Spares row brings optics and cables to the summary totals.</p>` +
+    panes["BOM summary"] = `<p class="hint">Switches by role and model, optics / cables by link, per network${d.view ? " (" + esc(d.view.label) + ")" : ""}. Role counts exclude spares; spares are listed in the Spares row.</p>` +
       `<div class="dl"><button type="button" data-pm="bom-summary">Download this tab (.xlsx)</button></div>` + blocks +
       `<h3>Switches, optics and cables</h3>` +
       `<div class="byrole"><table><thead><tr><th>Network</th><th>Switches by role (model)</th><th>Optics by link</th><th>Cables by link</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;

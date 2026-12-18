@@ -1449,12 +1449,12 @@ class ExportNames(unittest.TestCase):
         wb = load_workbook(io.BytesIO(bom_summary_xlsx(d)))
         self.assertEqual(wb.sheetnames, ["BOM summary"])
         ws = wb["BOM summary"]
-        last = [[c.value for c in row] for row in ws.iter_rows() if row[0].value == "All networks"][0]
+        vals = [[c.value for c in row] for row in ws.iter_rows()]
         br, s = d["summary"]["by_role"], d["summary"]
-        self.assertEqual(last[0], "All networks")
-        self.assertEqual(last[2], sum(r["switches_total"] for r in br["rows"]))
-        self.assertEqual(last[4], s["optics_total"])
-        self.assertEqual(last[6], s["cables_total"])
+        self.assertFalse([v for v in vals if v[0] == "All networks" or v[1] == "Block total"])   # no total rows
+        sp = [v for v in vals if v[0] == "Spares"][0]
+        self.assertEqual(sum(r["optics_total"] for r in br["rows"]) + sp[4], s["optics_total"])
+        self.assertEqual(sum(r["cables_total"] for r in br["rows"]) + sp[6], s["cables_total"])
         labels = [ws.cell(row=r, column=1).value for r in range(1, ws.max_row + 1)]
         for r in br["rows"]:
             self.assertIn(r["label"], labels)
