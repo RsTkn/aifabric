@@ -488,6 +488,13 @@ class DataHalls(unittest.TestCase):
         rows = [r for r in d["layout"]["rows"] if r["kind"] == "compute"]
         self.assertEqual(len(rows), 48)                                   # 14-rack rail pod -> 2 rows of 7
         self.assertTrue(all(r["compute_racks"] == 7 and r["network_racks"] == 2 for r in rows))
+        cpo = design(cluster={"platform": "mi450-helios", "racks": 336},
+                     backend={"leaf": "SSE-T8264C", "spine": "SSE-T8264C"}, layout={"max_compute_racks_per_row": 7})
+        lo = cpo["layout"]
+        patch = [r for r in lo["racks"] if r["kind"] == "patch"]
+        self.assertEqual(len({r["row"] for r in patch}), 48)              # a shuffler rack in every row
+        self.assertTrue(all(sum(1 for x in r["devices"] if x["model"].startswith("MMC-16 shuffler box")) == 8
+                            for r in patch))                            # 16 boxes per rail pod, 8 per row
         old = design(cluster={"platform": "mi450-helios", "racks": 336}, layout={"max_racks_per_row": 7})
         self.assertEqual(len([r for r in old["layout"]["rows"] if r["kind"] == "compute"]), 48)   # older input
 

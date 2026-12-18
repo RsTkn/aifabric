@@ -5,7 +5,8 @@ Model (all distances in metres, every value overridable under `layout:` in the d
     compute racks; the network racks a row needs are added to it on top of that.
   * Each SU's network racks (shuffle patch racks first — none when the shuffle is built into trunk cables — then
     leaf racks holding the SU's back-end leaves and, with front-end leaf_scope "su", its front-end leaves) are
-    spread evenly over every row of the SU, at the end (or middle) of each row.
+    spread evenly over every row of the SU, at the end (or middle) of each row; when the SU has shuffler boxes
+    or cassettes, every one of its rows gets a shuffler rack and the SU's boxes are shared evenly between them.
   * After the last compute row, each kind of shared rack gets its own row(s), so the networks stay apart:
     back-end spine racks (spines, super-spines), front-end spine racks (front-end spines / super-spines), then
     the service pod row: storage node racks and control (head / login) node racks, with the service pod leaf
@@ -218,6 +219,8 @@ class Layout:
             rest = max(len(g["shuffles"]) - free_units, 0)
             cas_per_rack = per_ru * (int(o["usable_ru"]) // unit_ru)
             n_patch = int(math.ceil(rest / float(cas_per_rack))) if rest else 0
+            if rest:                                           # a shuffler rack in every row of the SU
+                n_patch = min(max(n_patch, n_rows), rest)
             patch: List[Dict[str, Any]] = []
             leafr: List[Dict[str, Any]] = []
             for ri in range(n_rows):
@@ -273,15 +276,17 @@ class Layout:
                         rk["ru_used"] += unit_ru
                         at(sh, rk)
                 for i, sh in enumerate(shs):
-                    rk = patch[i // cas_per_rack]
+                    rk = patch[i * len(patch) // len(shs)]     # spread evenly over the SU's shuffler racks
                     rk["devices"].append({"name": holds(sh), "model": model, "ru": unit_ru,
                                           "u": rk["ru_used"] + 1})
                     rk["ru_used"] += unit_ru
                     at(sh, rk)
             else:
+                first: Dict[int, int] = {}
                 for i, sh in enumerate(shs):
-                    rk = patch[i // cas_per_rack]
-                    u = (i % cas_per_rack) // per_ru + 1
+                    pi = i * len(patch) // len(shs)            # spread evenly over the SU's shuffler racks
+                    rk = patch[pi]
+                    u = (i - first.setdefault(pi, i)) // per_ru + 1
                     if not rk["devices"] or rk["devices"][-1]["u"] != u:
                         rk["devices"].append({"name": "Shuffle panel U%d" % u, "model": "shuffle panel",
                                               "ru": 1, "u": u})
